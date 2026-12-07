@@ -1,6 +1,6 @@
 <p align="center">
   
-  <img width="640" height="360" alt="7a4778be-e253-461a-b6b2-9ca8540c145a" src="https://github.com/user-attachments/assets/64fa74d2-68cd-4c19-b706-718451a1ed18" />
+
 
   <img src="streamlit_app/static/chateau-logo.png" alt="Chat'eau logo" width="120">
 </p>
@@ -13,7 +13,14 @@
   <em>Built for the Mistral Hackathon across 654 French gauging stations. Chat'eau pairs zero-shot Timestral forecasts called from ClickHouse SQL with a Mistral Large 4 copilot traced in Langfuse.</em>
 </p>
 
+<div align="center">
+  
+<img width="640" height="360" alt="7a4778be-e253-461a-b6b2-9ca8540c145a" src="https://github.com/user-attachments/assets/64fa74d2-68cd-4c19-b706-718451a1ed18" />
+
+</div>
+
 <p align="center">
+  
   <a href="https://www.python.org/"><img alt="Python 3.12" src="https://shieldcn.dev/badge/Python-3.12-3776ab.svg?variant=secondary&amp;logo=python"></a>
   <a href="https://streamlit.io/"><img alt="Streamlit 1.68" src="https://shieldcn.dev/badge/Streamlit-1.68-ff4b4b.svg?variant=secondary&amp;logo=streamlit"></a>
   <a href="https://clickhouse.com/docs"><img alt="ClickHouse" src="https://shieldcn.dev/badge/ClickHouse-Cloud-ffcc01.svg?variant=secondary&amp;logo=clickhouse"></a>

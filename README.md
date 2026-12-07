@@ -1,4 +1,7 @@
 <p align="center">
+  
+  <img width="640" height="360" alt="7a4778be-e253-461a-b6b2-9ca8540c145a" src="https://github.com/user-attachments/assets/64fa74d2-68cd-4c19-b706-718451a1ed18" />
+
   <img src="streamlit_app/static/chateau-logo.png" alt="Chat'eau logo" width="120">
 </p>
 

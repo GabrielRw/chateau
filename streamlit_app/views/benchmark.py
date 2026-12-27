@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import altair as alt
+import numpy as np
 import pandas as pd
 import pydeck as pdk
 import streamlit as st
@@ -236,6 +237,144 @@ def load_backtest_hydrographs() -> pd.DataFrame | None:
     if not path.is_file():
         return None
     return pd.read_csv(path)
+
+
+def _kge_score(obs: np.ndarray, sim: np.ndarray) -> float | None:
+    mask = np.isfinite(obs) & np.isfinite(sim)
+    if mask.sum() < 2:
+        return None
+    o = obs[mask]
+    s = sim[mask]
+    o_std = float(np.std(o))
+    s_std = float(np.std(s))
+    o_mean = float(np.mean(o))
+    if o_std == 0.0 or s_std == 0.0 or o_mean == 0.0:
+        return None
+    r = float(np.corrcoef(o, s)[0, 1])
+    if not np.isfinite(r):
+        return None
+    alpha = s_std / o_std
+    beta = float(np.mean(s)) / o_mean
+    return float(1.0 - np.sqrt((r - 1.0) ** 2 + (alpha - 1.0) ** 2 + (beta - 1.0) ** 2))
+
+
+@st.cache_data(show_spinner=False)
+def compute_lead_day_skill(hydro_df: pd.DataFrame) -> pd.DataFrame:
+    """Compute median per station KGE and MAE across the 30 stations by lead day (1 to 14)."""
+    work = hydro_df.copy()
+    work["lead_day"] = (
+        pd.to_datetime(work["target_date"]) - pd.to_datetime(work["issued_at"])
+    ).dt.days
+    rows: list[dict[str, Any]] = []
+    for lead in range(1, 15):
+        lead_df = work[work["lead_day"] == lead]
+        if lead_df.empty:
+            continue
+        for model in MODEL_ORDER:
+            col = f"{model}_p50"
+            if col not in lead_df.columns:
+                continue
+            kges: list[float] = []
+            maes: list[float] = []
+            for _, grp in lead_df.groupby("station_id"):
+                obs = grp["observed"].to_numpy(dtype=np.float64)
+                sim = grp[col].to_numpy(dtype=np.float64)
+                mask = np.isfinite(obs) & np.isfinite(sim)
+                if mask.sum() == 0:
+                    continue
+                maes.append(float(np.mean(np.abs(sim[mask] - obs[mask]))))
+                kge = _kge_score(obs, sim)
+                if kge is not None and np.isfinite(kge):
+                    kges.append(kge)
+            rows.append(
+                {
+                    "lead_day": int(lead),
+                    "model": model,
+                    "label": MODEL_LABELS[model],
+                    "median_kge": float(np.median(kges)) if kges else float("nan"),
+                    "median_mae": float(np.median(maes)) if maes else float("nan"),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _render_lead_day_skill(hydro_df: pd.DataFrame) -> None:
+    skill_df = compute_lead_day_skill(hydro_df)
+    if skill_df.empty:
+        return
+    st.subheader("Forecast skill by lead day (Days 1 to 14, archived NWP)", anchor=False)
+    metric_choice = (
+        st.segmented_control(
+            "Lead day metric",
+            ["Median KGE (higher is better)", "Median MAE (lower is better)"],
+            default="Median KGE (higher is better)",
+            label_visibility="collapsed",
+            key="benchmark_lead_metric",
+        )
+        or "Median KGE (higher is better)"
+    )
+    use_kge = metric_choice.startswith("Median KGE")
+    value_col = "median_kge" if use_kge else "median_mae"
+    y_title = "Median KGE" if use_kge else "Median MAE (m³/s)"
+
+    plot_df = skill_df.dropna(subset=[value_col]).copy()
+    if plot_df.empty:
+        st.info("No finite skill metrics are available by lead day.")
+        return
+
+    model_domain = [MODEL_LABELS[m] for m in MODEL_ORDER]
+    dash_ranges = [[2, 3] if m in DETERMINISTIC_MODELS else [6, 3] for m in MODEL_ORDER]
+    chart = (
+        alt.Chart(
+            alt.Data(
+                values=[
+                    {
+                        "lead_day": int(r["lead_day"]),
+                        "model": str(r["label"]),
+                        "value": float(r[value_col]),
+                    }
+                    for _, r in plot_df.iterrows()
+                ]
+            )
+        )
+        .mark_line(point=True, strokeWidth=2.3)
+        .encode(
+            x=alt.X(
+                "lead_day:Q",
+                title="Forecast lead day",
+                scale=alt.Scale(domain=[1, 14]),
+                axis=alt.Axis(values=list(range(1, 15)), format="d"),
+            ),
+            y=alt.Y(
+                "value:Q",
+                title=y_title,
+                scale=alt.Scale(zero=not use_kge),
+            ),
+            color=alt.Color(
+                "model:N",
+                scale=alt.Scale(
+                    domain=model_domain,
+                    range=[MODEL_COLORS[label] for label in model_domain],
+                ),
+                legend=alt.Legend(title=None, orient="top", symbolOpacity=1, labelLimit=200),
+            ),
+            strokeDash=alt.StrokeDash(
+                "model:N",
+                scale=alt.Scale(domain=model_domain, range=dash_ranges),
+                legend=None,
+            ),
+            tooltip=[
+                alt.Tooltip("lead_day:Q", title="Lead day", format="d"),
+                alt.Tooltip("model:N", title="Model"),
+                alt.Tooltip("value:Q", title=y_title, format=".3f"),
+            ],
+        )
+        .properties(height=300)
+    )
+    st.altair_chart(chart, width="stretch")
+    st.caption(
+        "Median across 30 stations over the 2024-06-01 to 2025-11-30 archived NWP test windows."
+    )
 
 
 LEAD_DAY_RANGES: dict[str, tuple[int, int] | None] = {
@@ -682,6 +821,11 @@ def RenderBenchmark() -> None:
         )
         st.altair_chart(regime_chart, width="stretch")
         st.dataframe(pd.DataFrame(regime_table_rows), hide_index=True, width="stretch")
+
+        if mode == "nwp":
+            hydro_df = load_backtest_hydrographs()
+            if hydro_df is not None:
+                _render_lead_day_skill(hydro_df)
 
         st.subheader("Where GR6J wins and methodological caveats", anchor=False)
         left, right = st.columns(2)

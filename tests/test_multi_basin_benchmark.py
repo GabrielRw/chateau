@@ -270,3 +270,64 @@ def test_metrics_perfect_biased_stratified_and_peak_timing():
     )
     assert res_2d["n_obs"] == 8.0
     assert math.isclose(res_2d["peak_timing_mae_days"], 1.5)
+
+
+def test_forecast_timestral_hydro_zeroshot_log_and_covariates():
+    from benchmark.multi_basin.baselines import (
+        HYDRO_COV_COLS,
+        LOG_EPS,
+        forecast_timestral_hydro_zeroshot,
+    )
+
+    idx = pd.date_range("2022-01-01", periods=60, freq="D")
+    df = pd.DataFrame(
+        {
+            "flow_m3s": np.linspace(1.0, 10.0, len(idx)),
+            "precip_obs": np.full(len(idx), 2.5),
+            "temp_obs": np.full(len(idx), 8.0),
+            "precip_nwp": np.full(len(idx), 3.0),
+            "temp_nwp": np.full(len(idx), 9.0),
+        },
+        index=idx,
+    )
+    meta = {
+        "q_mean_train": 5.0,
+        "lat": 45.5,
+        "hypso": [500.0, 1000.0, 1500.0],
+    }
+    captured: dict[str, object] = {}
+
+    class FakeForecast:
+        def quantile(self, q: float) -> np.ndarray:
+            val = math.log(5.0 / 5.0 + LOG_EPS) + (q - 0.5) * 0.2
+            return np.full((1, 14), val, dtype=np.float64)
+
+    class FakeModel:
+        def forecast(self, y_batch, prediction_length=14, known_covariates=None):
+            captured["y_shape"] = y_batch.shape
+            captured["y_last"] = float(y_batch[0, 0, -1])
+            captured["cov_shape"] = known_covariates.shape
+            captured["horizon"] = prediction_length
+            return FakeForecast()
+
+    issue = [date(2022, 2, 10)]
+    out = forecast_timestral_hydro_zeroshot(
+        df,
+        meta,
+        issue,
+        horizon=14,
+        weather_mode="nwp",
+        context_days=30,
+        log_transform=True,
+        hydro_covariates=True,
+        model=FakeModel(),
+    )
+    assert captured["y_shape"] == (1, 1, 30)
+    assert captured["cov_shape"] == (1, len(HYDRO_COV_COLS), 30 + 14)
+    assert captured["horizon"] == 14
+    expected_y_last = math.log(df.loc["2022-02-10", "flow_m3s"] / 5.0 + LOG_EPS)
+    assert math.isclose(float(captured["y_last"]), expected_y_last, rel_tol=1e-6)
+    assert np.allclose(out["p50"], 5.0, atol=1e-4)
+    assert np.all(out["p10"] <= out["p50"])
+    assert np.all(out["p50"] <= out["p90"])
+    assert np.all(out["p10"] >= 0.0)

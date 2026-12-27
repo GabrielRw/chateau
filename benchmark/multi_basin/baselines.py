@@ -207,3 +207,124 @@ def forecast_timestral_zeroshot(
             for j, orig_i in enumerate(valid_idx[sl]):
                 out[k][orig_i] = vals[j]
     return out
+
+
+HYDRO_COV_COLS: tuple[str, ...] = (
+    "effective_precip_mm",
+    "snowmelt_mm",
+    "water_balance_mm",
+    "ema30",
+    "pet_mm",
+)
+LOG_EPS = 0.01
+
+
+def forecast_timestral_hydro_zeroshot(
+    df: pd.DataFrame,
+    meta: dict[str, Any],
+    issue_dates: list[date],
+    horizon: int = 14,
+    *,
+    weather_mode: str = "nwp",
+    context_days: int = 1024,
+    batch_size: int = 16,
+    device: str = "cpu",
+    log_transform: bool = True,
+    hydro_covariates: bool = True,
+    model: Any = None,
+) -> dict[str, np.ndarray]:
+    """Run pinned Timestral-28M zero shot with optional log flow scaling and hydro covariates."""
+    from model.hydro.features import build_dynamic_features
+
+    if model is None:
+        from timestral import TimestralForecaster
+        from model.features import MODEL_REVISION, checkpoint
+
+        model = TimestralForecaster.from_pretrained(
+            checkpoint(), device=device, revision=MODEL_REVISION
+        )
+
+    n = len(issue_dates)
+    out = {k: np.full((n, horizon), np.nan, dtype=float) for k in ("p10", "p50", "p90")}
+
+    q_mean = max(float(meta.get("q_mean_train") or 1.0), 1e-4)
+    p_obs = df["precip_obs"].interpolate(limit_direction="both").fillna(0.0)
+    t_obs = df["temp_obs"].interpolate(limit_direction="both").fillna(0.0)
+
+    hydro_obs_df = None
+    hydro_nwp_df = None
+    if hydro_covariates:
+        hypso = meta.get("hypso") or []
+        lat = float(meta["lat"])
+        raw_obs = pd.DataFrame({"precip_mm": p_obs, "temp_c": t_obs}, index=df.index)
+        hydro_obs_df = build_dynamic_features(raw_obs, hypso, lat)
+        if weather_mode == "nwp":
+            p_nwp_full = df["precip_nwp"].combine_first(p_obs)
+            t_nwp_full = df["temp_nwp"].combine_first(t_obs)
+            raw_nwp = pd.DataFrame({"precip_mm": p_nwp_full, "temp_c": t_nwp_full}, index=df.index)
+            hydro_nwp_df = build_dynamic_features(raw_nwp, hypso, lat)
+
+    valid_idx: list[int] = []
+    ctx_list: list[np.ndarray] = []
+    cov_list: list[np.ndarray] = []
+
+    for i, issued in enumerate(issue_dates):
+        t0 = pd.Timestamp(issued)
+        ctx_idx = pd.date_range(t0 - pd.Timedelta(days=context_days - 1), t0, freq="D")
+        fut_idx = pd.date_range(t0 + pd.Timedelta(days=1), periods=horizon, freq="D")
+        flow_ctx = df["flow_m3s"].reindex(ctx_idx).to_numpy(dtype=np.float64)
+        if np.isnan(flow_ctx).all():
+            continue
+
+        if weather_mode == "nwp":
+            if df["precip_nwp"].reindex(fut_idx).isna().any() or df["temp_nwp"].reindex(fut_idx).isna().any():
+                continue
+
+        if log_transform:
+            y_ctx = np.where(
+                np.isfinite(flow_ctx),
+                np.log(np.maximum(flow_ctx, 0.0) / q_mean + LOG_EPS),
+                np.nan,
+            )
+        else:
+            y_ctx = flow_ctx
+
+        if hydro_covariates:
+            assert hydro_obs_df is not None
+            fut_source = hydro_nwp_df if weather_mode == "nwp" else hydro_obs_df
+            assert fut_source is not None
+            past_mat = hydro_obs_df.loc[:, list(HYDRO_COV_COLS)].reindex(ctx_idx).fillna(0.0).to_numpy(dtype=np.float64)
+            fut_mat = fut_source.loc[:, list(HYDRO_COV_COLS)].reindex(fut_idx).fillna(0.0).to_numpy(dtype=np.float64)
+            cov_mat = np.concatenate([past_mat, fut_mat], axis=0).T
+        else:
+            p_past = p_obs.reindex(ctx_idx).to_numpy(dtype=np.float64)
+            t_past = t_obs.reindex(ctx_idx).to_numpy(dtype=np.float64)
+            if weather_mode == "observed":
+                p_fut = p_obs.reindex(fut_idx).to_numpy(dtype=np.float64)
+                t_fut = t_obs.reindex(fut_idx).to_numpy(dtype=np.float64)
+            else:
+                p_fut = df["precip_nwp"].reindex(fut_idx).to_numpy(dtype=np.float64)
+                t_fut = df["temp_nwp"].reindex(fut_idx).to_numpy(dtype=np.float64)
+            cov_mat = np.stack([np.concatenate([p_past, p_fut]), np.concatenate([t_past, t_fut])])
+
+        ctx_list.append(y_ctx)
+        cov_list.append(cov_mat)
+        valid_idx.append(i)
+
+    for start in range(0, len(valid_idx), batch_size):
+        sl = slice(start, start + batch_size)
+        y_batch = np.stack(ctx_list[sl])[:, None].copy()
+        kwargs: dict[str, Any] = {
+            "prediction_length": horizon,
+            "known_covariates": np.stack(cov_list[sl]).copy(),
+        }
+        fc = model.forecast(y_batch, **kwargs)
+        for k, q in (("p10", 0.1), ("p50", 0.5), ("p90", 0.9)):
+            raw_vals = np.asarray(fc.quantile(q)).reshape(-1, horizon)
+            if log_transform:
+                vals = np.maximum((np.exp(np.clip(raw_vals, -10.0, 12.0)) - LOG_EPS) * q_mean, 0.0)
+            else:
+                vals = np.clip(raw_vals, 0.0, None)
+            for j, orig_i in enumerate(valid_idx[sl]):
+                out[k][orig_i] = vals[j]
+    return out

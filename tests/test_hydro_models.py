@@ -456,3 +456,46 @@ def test_timestral_seq_adapter_fit_predict_monotonic():
         assert np.all(preds[k] >= 0.0)
     assert np.all(preds["p10"] <= preds["p50"])
     assert np.all(preds["p50"] <= preds["p90"])
+
+
+def test_quantile_ensemble_global_and_per_regime():
+    from model.hydro import QuantileEnsemble
+
+    rng = np.random.default_rng(19)
+    n_val, horizon = 40, 14
+    q_means = np.full(n_val, 10.0)
+    regimes = np.array(["alpine"] * 20 + ["oceanic"] * 20)
+    y_val = np.maximum(10.0 + rng.normal(0.0, 1.5, size=(n_val, horizon)), 0.1)
+
+    good = {
+        "p10": np.maximum(y_val - 0.8 + rng.normal(0.0, 0.15, (n_val, horizon)), 0.05),
+        "p50": np.maximum(y_val + rng.normal(0.0, 0.15, (n_val, horizon)), 0.05),
+        "p90": np.maximum(y_val + 0.8 + rng.normal(0.0, 0.15, (n_val, horizon)), 0.05),
+    }
+    noisy = {
+        "p10": np.maximum(y_val + rng.normal(0.0, 4.0, (n_val, horizon)) - 0.5, 0.05),
+        "p50": np.maximum(y_val + rng.normal(0.0, 4.0, (n_val, horizon)), 0.05),
+        "p90": np.maximum(y_val + rng.normal(0.0, 4.0, (n_val, horizon)) + 0.5, 0.05),
+    }
+    specialist = {
+        "p10": np.where(regimes[:, None] == "alpine", good["p10"], noisy["p10"]),
+        "p50": np.where(regimes[:, None] == "alpine", good["p50"], noisy["p50"]),
+        "p90": np.where(regimes[:, None] == "alpine", good["p90"], noisy["p90"]),
+    }
+
+    ens_g = QuantileEnsemble(coverage_target=0.80)
+    info_g = ens_g.fit([good, noisy, specialist], y_val, q_means, per_regime=False)
+    assert np.isclose(sum(info_g["global_weights"]), 1.0, atol=1e-5)
+    assert info_g["global_weights"][1] < 0.1
+    preds_g = ens_g.predict([good, noisy, specialist], q_means)
+    assert np.all(preds_g["p10"] <= preds_g["p50"])
+    assert np.all(preds_g["p50"] <= preds_g["p90"])
+    assert float(np.mean(np.abs(preds_g["p50"] - y_val))) < float(np.mean(np.abs(noisy["p50"] - y_val)))
+
+    ens_r = QuantileEnsemble(coverage_target=0.80)
+    info_r = ens_r.fit([good, noisy, specialist], y_val, q_means, regimes=regimes, per_regime=True)
+    for reg, w in info_r["regime_weights"].items():
+        assert np.isclose(sum(w), 1.0, atol=1e-5), f"weights for {reg} do not sum to 1"
+    preds_r = ens_r.predict([good, noisy, specialist], q_means, regimes=regimes)
+    assert np.all(preds_r["p10"] <= preds_r["p50"])
+    assert np.all(preds_r["p50"] <= preds_r["p90"])

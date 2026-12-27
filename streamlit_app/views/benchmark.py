@@ -714,6 +714,19 @@ def RenderBenchmark() -> None:
             "forecasts (80% coverage is 0.00, so quantile CRPS equals MAE). Neural models were "
             "trained on observed weather and evaluated out of sample on 2022-06-01 to 2025-11-30."
         )
+        with st.container(border=True):
+            st.markdown("**Benchmark protocol and model inputs**")
+            st.markdown(
+                "* **Horizon and cadence**: every run predicts **14 days ahead**, re issued every "
+                f"14 days across **{summary['test_issue_dates']} non overlapping test windows** per station.\n"
+                "* **Past data fed at issue date `t0`**: open loop `GR6J CemaNeige` runs continuously "
+                "from weather since `2011` with no observed flow after `2019` calibration; "
+                "`GR6J assim.` updates its state from observed flow at `t0`; `Regional LSTM` sees "
+                "**180 days** of past flow, weather, and snow features; `Timestral 28M` (zero shot and "
+                "adapted) sees **1,024 days** of past flow.\n"
+                "* **Offline scope**: this app displays precomputed offline backtests. Changing the "
+                "forecast horizon or lookback windows requires rerunning inference locally."
+            )
 
     with explorer_tab:
         st.subheader("30 benchmark stations across France", anchor=False)

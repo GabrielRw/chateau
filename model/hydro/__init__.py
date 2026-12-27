@@ -21,6 +21,10 @@ from model.hydro.timestral_adapter import (
     TimestralHydroAdapter,
     build_timestral_adapter_samples,
 )
+from model.hydro.timestral_seq_adapter import (
+    TimestralSeqAdapter,
+    TimestralSeqAdapterNet,
+)
 
 __all__ = [
     "DYNAMIC_COLS",
@@ -30,6 +34,8 @@ __all__ = [
     "RegionalLSTMForecaster",
     "STATIC_FEATURE_NAMES",
     "TimestralHydroAdapter",
+    "TimestralSeqAdapter",
+    "TimestralSeqAdapterNet",
     "build_dynamic_features",
     "build_tabular_samples",
     "build_timestral_adapter_samples",

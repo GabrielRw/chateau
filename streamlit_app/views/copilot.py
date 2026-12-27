@@ -46,6 +46,12 @@ def RenderCopilot(
                 try:
                     profile = {**farmer, "incident": trigger} if trigger else farmer
                     st.session_state["copilot_draft"] = agent.run(station_id, profile)
+                except agent.PlanRejectedError as error:
+                    st.error("Plan rejected by safety checks and not saved.")
+                    for reason in error.errors:
+                        st.warning(reason)
+                    if error.trace_url:
+                        st.link_button("Open Langfuse trace", error.trace_url)
                 except (agent.CopilotError, ClickHouseError, *agent.MODEL_ERRORS):
                     st.error("Could not draft the plan. Check the trace and try again.")
         LoadLatestDraft("copilot_draft", station_id)

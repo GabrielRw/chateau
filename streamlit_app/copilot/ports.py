@@ -21,6 +21,23 @@ class CopilotError(Exception):
     pass
 
 
+class PlanRejectedError(CopilotError):
+    def __init__(
+        self,
+        errors: tuple[str, ...] | list[str],
+        *,
+        checks: dict[str, float] | None = None,
+        trace_id: str = "",
+        trace_url: str = "",
+    ) -> None:
+        self.errors = tuple(errors)
+        self.checks = dict(checks or {})
+        self.trace_id = trace_id
+        self.trace_url = trace_url
+        summary = "; ".join(self.errors) if self.errors else "Plan failed blocking safety checks."
+        super().__init__(f"Plan rejected by safety checks: {summary}")
+
+
 class ReviewError(Exception):
     pass
 

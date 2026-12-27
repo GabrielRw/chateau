@@ -415,3 +415,44 @@ def test_model_hydro_has_no_gpl_imports():
                 if any(module == p or module.startswith(f"{p}.") for p in forbidden_prefixes) or "gr6j_cemaneige" in module:
                     violations.append(f"{path.name}:{node.lineno}: from {module} import ...")
     assert not violations, f"Forbidden GPL imports found: {violations}"
+
+
+def test_timestral_seq_adapter_fit_predict_monotonic():
+    from model.hydro import TimestralSeqAdapter
+
+    rng = np.random.default_rng(7)
+    n_train, n_val, past_days, horizon = 24, 10, 30, 14
+    past_dim, fut_dim = 19, 25
+
+    def make_split(n: int):
+        return {
+            "past_x": rng.normal(size=(n, past_days, past_dim)).astype(np.float32),
+            "fut_x": rng.normal(size=(n, horizon, fut_dim)).astype(np.float32),
+            "base_log_p50": rng.normal(loc=0.0, scale=0.4, size=(n, horizon)).astype(np.float32),
+            "q_mean": np.full(n, 8.0, dtype=np.float64),
+            "y_true_log": rng.normal(loc=0.0, scale=0.4, size=(n, horizon)).astype(np.float32),
+        }
+
+    tr, va = make_split(n_train), make_split(n_val)
+    adapter = TimestralSeqAdapter(past_hidden=16, seq_hidden=16, num_layers=1, dropout=0.0)
+    hist = adapter.fit(
+        tr,
+        va,
+        nwp_noise=True,
+        weather_fut_idx=(6, 7),
+        precip_fut_idx=(6,),
+        temp_fut_idx=(7,),
+        epochs=2,
+        batch_size=8,
+        device="cpu",
+        seed=42,
+    )
+    assert hist["epochs"] == 2
+    assert hist["nwp_noise"] is True
+    preds = adapter.predict(va, device="cpu")
+    for k in ("p10", "p50", "p90"):
+        assert preds[k].shape == (n_val, horizon)
+        assert np.all(np.isfinite(preds[k]))
+        assert np.all(preds[k] >= 0.0)
+    assert np.all(preds["p10"] <= preds["p50"])
+    assert np.all(preds["p50"] <= preds["p90"])

@@ -198,7 +198,7 @@ def RenderFluvialCopilot(
     with st.container(border=True):
         head_col, vessel_col = st.columns([3, 1], vertical_alignment="center")
         head_col.header("Fluvial transport plan", anchor=False)
-        head_col.write("Daily dispatch checks and flow-based estimates for the selected vessel.")
+        head_col.write("Daily dispatch checks and illustrative flow based estimates for the selected vessel.")
         default_vkey = default_vessel_for_river(q20_m3_s)
         vessel_keys = list(VESSEL_CLASSES.keys())
         sid_key = station_id or "sample"
@@ -252,7 +252,10 @@ def RenderFluvialCopilot(
         else:
             st.caption("Offline sample · Fictional forecast")
 
-        st.caption("Flow-based estimates only. Confirm measured depth, bridge headroom and route notices before dispatch.")
+        st.caption(
+            "Illustrative only: barge depth and tonnage use an uncited flow based formula. "
+            "Confirm measured depth, bridge headroom and route notices before dispatch."
+        )
         fplan = build_fluvial_plan(
             station_name=station_name,
             forecast_rows=forecast_rows,

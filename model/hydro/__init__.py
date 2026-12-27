@@ -1,6 +1,7 @@
 """MIT clean hydrological features and probabilistic forecasting models."""
 
 from model.hydro.adapter import to_forecast_record
+from model.hydro.ensemble import QuantileEnsemble
 from model.hydro.features import (
     STATIC_FEATURE_NAMES,
     build_dynamic_features,
@@ -30,6 +31,7 @@ __all__ = [
     "DYNAMIC_COLS",
     "HybridResidualForecaster",
     "HybridResidualNet",
+    "QuantileEnsemble",
     "RegionalHydroLSTM",
     "RegionalLSTMForecaster",
     "STATIC_FEATURE_NAMES",

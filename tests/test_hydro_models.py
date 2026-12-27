@@ -1,0 +1,417 @@
+"""Fast CPU synthetic unit tests for hydrological models and workflow adapter."""
+
+from __future__ import annotations
+
+import ast
+import json
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+APP_DIR = REPO_ROOT / "streamlit_app"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from copilot import fakes, rules, workflow  # noqa: E402
+from copilot.ports import LLMResponse, ToolCall  # noqa: E402
+from model.hydro.adapter import to_forecast_record  # noqa: E402
+from model.hydro.hybrid_residual import (  # noqa: E402
+    HybridResidualForecaster,
+    build_tabular_samples,
+    from_log_norm,
+    to_log_norm,
+)
+from model.hydro.regional_lstm import RegionalLSTMForecaster  # noqa: E402
+from model.hydro.timestral_adapter import (  # noqa: E402
+    TimestralHydroAdapter,
+    build_timestral_adapter_samples,
+)
+
+
+def _make_synthetic_hybrid_data(
+    n_windows: int,
+    horizon: int = 14,
+    n_dyn: int = 4,
+    n_static: int = 6,
+    seed: int = 7,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    rng = np.random.default_rng(seed)
+    q_mean = rng.uniform(5.0, 25.0, size=n_windows)
+    base_at_t0 = q_mean * rng.uniform(0.4, 1.8, size=n_windows)
+    obs_at_t0 = base_at_t0 * rng.uniform(0.85, 1.15, size=n_windows)
+    past7_residual = rng.normal(0.0, 0.2, size=n_windows)
+    future_dyn = rng.normal(0.0, 1.0, size=(n_windows, horizon, n_dyn))
+    upstream_at_t0 = rng.uniform(0.0, 2.0, size=n_windows)
+    static_vec = rng.normal(0.0, 1.0, size=(n_windows, n_static))
+
+    base_pred = np.maximum(
+        base_at_t0[:, None] * (1.0 + 0.08 * future_dyn[:, :, 0]),
+        0.05,
+    )
+    y_true = np.maximum(
+        base_pred * np.exp(0.15 * future_dyn[:, :, 1] + rng.normal(0.0, 0.1, (n_windows, horizon))),
+        0.01,
+    )
+    samples = build_tabular_samples(
+        base_pred=base_pred,
+        base_at_t0=base_at_t0,
+        obs_at_t0=obs_at_t0,
+        past7_residual=past7_residual,
+        future_dyn=future_dyn,
+        upstream_at_t0=upstream_at_t0,
+        static_vec=static_vec,
+        q_mean=q_mean,
+        y_true=y_true,
+    )
+    return samples, {"y_true": y_true, "base_pred": base_pred, "q_mean": q_mean}
+
+
+def _make_synthetic_timestral_data(
+    n_windows: int,
+    horizon: int = 14,
+    n_dyn: int = 4,
+    n_static: int = 6,
+    seed: int = 11,
+) -> dict[str, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    q_mean = rng.uniform(4.0, 20.0, size=n_windows)
+    obs_at_t0 = q_mean * rng.uniform(0.5, 1.5, size=n_windows)
+    future_dyn = rng.normal(0.0, 1.0, size=(n_windows, horizon, n_dyn))
+    upstream_at_t0 = rng.uniform(0.0, 1.5, size=n_windows)
+    static_vec = rng.normal(0.0, 1.0, size=(n_windows, n_static))
+
+    base_p50 = np.maximum(obs_at_t0[:, None] * (1.0 + 0.05 * future_dyn[:, :, 0]), 0.1)
+    base_p10 = np.maximum(base_p50 * 0.75, 0.05)
+    base_p90 = base_p50 * 1.30
+    y_true = np.maximum(
+        base_p50 * np.exp(0.12 * future_dyn[:, :, 1] + rng.normal(0.0, 0.08, (n_windows, horizon))),
+        0.02,
+    )
+    return build_timestral_adapter_samples(
+        base_p10=base_p10,
+        base_p50=base_p50,
+        base_p90=base_p90,
+        obs_at_t0=obs_at_t0,
+        future_dyn=future_dyn,
+        upstream_at_t0=upstream_at_t0,
+        static_vec=static_vec,
+        q_mean=q_mean,
+        y_true=y_true,
+    )
+
+
+def test_log_norm_round_trip():
+    q = np.array([0.0, 0.5, 4.2, 25.0, 120.0])
+    q_mean = np.array([10.0, 10.0, 10.0, 10.0, 10.0])
+    reconstructed = from_log_norm(to_log_norm(q, q_mean), q_mean)
+    assert np.allclose(reconstructed, q, atol=1e-9)
+
+
+def test_regional_lstm_fit_predict_monotonic(tmp_path: Path):
+    horizon = 14
+    seq_len = 30
+    rng = np.random.default_rng(13)
+    dates = pd.date_range("2020-01-01", periods=180, freq="D")
+
+    basin_frames: dict[str, pd.DataFrame] = {}
+    basin_metas: dict[str, dict] = {}
+    for idx, code in enumerate(("SYN001", "SYN002")):
+        precip = rng.gamma(shape=1.2, scale=3.0, size=len(dates))
+        temp = 6.0 + 9.0 * np.sin(np.linspace(0.0, 4.0, len(dates)))
+        flow = np.maximum(
+            5.0 + 2.0 * idx + 1.5 * np.sin(np.linspace(0.0, 8.0, len(dates))),
+            0.2,
+        )
+        basin_frames[code] = pd.DataFrame(
+            {
+                "precip_obs": precip,
+                "temp_obs": temp,
+                "precip_nwp": precip,
+                "temp_nwp": temp,
+                "flow_m3s": flow,
+            },
+            index=dates,
+        )
+        basin_metas[code] = {
+            "area_km2": 120.0 + 80.0 * idx,
+            "lat": 45.5 + idx,
+            "lon": 2.0 + idx,
+            "elev_median_m": 450.0 + 150.0 * idx,
+            "elev_range_m": 300.0,
+            "slope_mean": 5.0,
+            "aridity": 0.7,
+            "forest_frac": 0.4,
+            "karst_frac": 0.1,
+            "urban_frac": 0.05,
+            "q_mean_train": float(np.mean(flow[:120])),
+            "q20_train": float(np.quantile(flow[:120], 0.2)),
+            "hypso": np.linspace(250.0, 950.0, 11),
+        }
+
+    model = RegionalLSTMForecaster(
+        hidden_size=16,
+        num_layers=1,
+        dropout=0.1,
+        seq_len=seq_len,
+        horizon=horizon,
+    )
+    summary = model.fit(
+        basin_frames,
+        basin_metas,
+        train_start="2020-02-01",
+        train_end="2020-04-30",
+        val_start="2020-05-01",
+        val_end="2020-06-28",
+        seq_len=seq_len,
+        horizon=horizon,
+        stride_days=5,
+        epochs=2,
+        batch_size=8,
+        device="cpu",
+        seed=42,
+    )
+    assert summary["epochs_run"] == 2
+    assert summary["device"] == "cpu"
+
+    issues = [pd.Timestamp("2020-05-05"), pd.Timestamp("2020-05-19"), pd.Timestamp("2020-06-02")]
+    preds = model.predict(
+        basin_frames["SYN001"],
+        basin_metas["SYN001"],
+        issues,
+        horizon=horizon,
+        weather_mode="nwp",
+        device="cpu",
+    )
+
+    n_windows = len(issues)
+    for key in ("p10", "p50", "p90"):
+        assert preds[key].shape == (n_windows, horizon)
+        assert np.all(np.isfinite(preds[key]))
+        assert np.all(preds[key] >= 0.0)
+    assert np.all(preds["p10"] <= preds["p50"])
+    assert np.all(preds["p50"] <= preds["p90"])
+
+    ckpt = tmp_path / "regional_lstm.pt"
+    model.save(ckpt)
+    reloaded = RegionalLSTMForecaster.load(ckpt)
+    preds_reloaded = reloaded.predict(
+        basin_frames["SYN001"],
+        basin_metas["SYN001"],
+        issues,
+        horizon=horizon,
+        weather_mode="nwp",
+        device="cpu",
+    )
+    for key in ("p10", "p50", "p90"):
+        assert np.allclose(preds[key], preds_reloaded[key], atol=1e-5)
+
+
+def test_hybrid_residual_fit_predict_monotonic(tmp_path: Path):
+    horizon = 14
+    train_samples, _ = _make_synthetic_hybrid_data(12, horizon=horizon, seed=1)
+    val_samples, _ = _make_synthetic_hybrid_data(6, horizon=horizon, seed=2)
+
+    forecaster = HybridResidualForecaster(hidden_dims=(32, 32, 16), dropout=0.1)
+    summary = forecaster.fit(
+        train_samples,
+        val_samples,
+        epochs=2,
+        batch_size=32,
+        lr=1.5e-3,
+        device="cpu",
+        seed=42,
+    )
+    assert summary["epochs"] == 2
+    assert summary["device"] == "cpu"
+    assert len(summary["conformal_margin"]) == horizon
+
+    preds = forecaster.predict(val_samples, horizon=horizon, device="cpu")
+    for key in ("p10", "p50", "p90"):
+        assert preds[key].shape == (6, horizon)
+        assert np.all(np.isfinite(preds[key]))
+        assert np.all(preds[key] >= 0.0)
+    assert np.all(preds["p10"] <= preds["p50"])
+    assert np.all(preds["p50"] <= preds["p90"])
+
+    # Verify NaN propagation when X or base_log is non finite.
+    nan_samples = {k: v.copy() for k, v in val_samples.items()}
+    nan_samples["X"][0, 0] = np.nan
+    nan_samples["base_log"][15] = np.nan
+    nan_preds = forecaster.predict(nan_samples, horizon=horizon, device="cpu")
+    for key in ("p10", "p50", "p90"):
+        assert np.isnan(nan_preds[key][0, 0])
+        assert np.isnan(nan_preds[key][1, 1])
+        assert np.isfinite(nan_preds[key][0, 1])
+
+    ckpt = tmp_path / "hybrid_residual.pt"
+    forecaster.save(ckpt)
+    loaded = HybridResidualForecaster.load(ckpt)
+    preds_loaded = loaded.predict(val_samples, horizon=horizon, device="cpu")
+    for key in ("p10", "p50", "p90"):
+        assert np.allclose(preds[key], preds_loaded[key], atol=1e-6)
+
+
+def test_timestral_adapter_fit_predict_monotonic(tmp_path: Path):
+    horizon = 14
+    train_samples = _make_synthetic_timestral_data(12, horizon=horizon, seed=3)
+    val_samples = _make_synthetic_timestral_data(6, horizon=horizon, seed=4)
+
+    adapter = TimestralHydroAdapter(hidden_dims=(32, 32, 16), dropout=0.1)
+    summary = adapter.fit(
+        train_samples,
+        val_samples,
+        epochs=2,
+        batch_size=32,
+        lr=1.5e-3,
+        device="cpu",
+        seed=42,
+    )
+    assert summary["epochs"] == 2
+    assert summary["device"] == "cpu"
+
+    preds = adapter.predict(val_samples, horizon=horizon, device="cpu")
+    for key in ("p10", "p50", "p90"):
+        assert preds[key].shape == (6, horizon)
+        assert np.all(np.isfinite(preds[key]))
+        assert np.all(preds[key] >= 0.0)
+    assert np.all(preds["p10"] <= preds["p50"])
+    assert np.all(preds["p50"] <= preds["p90"])
+
+    ckpt = tmp_path / "timestral_adapter.pt"
+    adapter.save(ckpt)
+    loaded = TimestralHydroAdapter.load(ckpt)
+    preds_loaded = loaded.predict(val_samples, horizon=horizon, device="cpu")
+    for key in ("p10", "p50", "p90"):
+        assert np.allclose(preds[key], preds_loaded[key], atol=1e-6)
+
+
+def test_hydro_forecast_record_runs_in_irrigation_workflow():
+    horizon = 14
+    start = date(2025, 8, 8)
+    target_dates = [(start + timedelta(days=i)).isoformat() for i in range(horizon)]
+
+    p50 = np.linspace(3.1, 2.5, horizon)
+    p10 = np.maximum(p50 - 0.3, 0.0)
+    p90 = p50 + 0.4
+    record = to_forecast_record(
+        station_id="A105003001",
+        forecast_date="2025-08-07",
+        target_dates=target_dates,
+        quantiles={"p10": p10, "p50": p50, "p90": p90},
+        model_name="hybrid-residual-v1",
+        last_observation_date="2025-08-07",
+        rain_included=True,
+    )
+    assert rules.validate_forecast_record(record)
+    assert record.model == "hybrid-residual-v1"
+    assert record.horizon_days == horizon
+    assert record.rain_included is True
+
+    plan = {
+        "summary": "The river stays steady. Keep your usual water.",
+        "days": [
+            {"date": d, "action": "water", "advice": "Water early. Low rain."}
+            for d in target_dates
+        ],
+        "evidence": [
+            {
+                "date": record.days[0].date,
+                "p10": record.days[0].p10,
+                "p90": record.days[0].p90,
+            }
+        ],
+        "data_gaps": [],
+        "extra_withdrawal_m3": 0,
+    }
+    responses = [
+        LLMResponse(
+            content=json.dumps({"specialists": ["data", "forecast_anomaly"], "focus": "Low flow."}),
+            prompt_tokens=10,
+            completion_tokens=5,
+        ),
+        LLMResponse(
+            content="",
+            tool_calls=(ToolCall("r1", "submit_report", json.dumps({"findings": "No ban.", "risks": []})),),
+            prompt_tokens=12,
+            completion_tokens=6,
+        ),
+        LLMResponse(
+            content="",
+            tool_calls=(ToolCall("r2", "submit_report", json.dumps({"findings": "Steady flow.", "risks": []})),),
+            prompt_tokens=12,
+            completion_tokens=6,
+        ),
+        LLMResponse(
+            content=json.dumps({"concerns": [], "focus": "Stay within baseline."}),
+            prompt_tokens=15,
+            completion_tokens=8,
+        ),
+        LLMResponse(
+            content=json.dumps(plan),
+            prompt_tokens=20,
+            completion_tokens=15,
+        ),
+        LLMResponse(
+            content="",
+            tool_calls=(ToolCall("s1", "submit_plan", json.dumps(plan)),),
+            prompt_tokens=25,
+            completion_tokens=18,
+        ),
+        LLMResponse(
+            content=json.dumps(
+                {"groundedness": 1, "clarity": 0.9, "no_extra_withdrawal": 1, "reason": "Matches."}
+            ),
+            prompt_tokens=14,
+            completion_tokens=7,
+        ),
+    ]
+    conn = fakes.make_fake_connections(
+        responses,
+        forecasts=record,
+        observations={"unit": "m3/s", "days": [{"date": "2025-08-07", "flow_m3s": 3.2}]},
+        anomaly_scores={"meaning": "0 inside p10 to p90", "days": [{"date": "2025-08-07", "score": -0.2}]},
+        rain={"source": "fake", "unit": "mm", "days": [{"date": d, "precipitation": 0.0} for d in target_dates]},
+        restrictions={"source": "VigiEau", "zones": []},
+    )
+    draft = workflow.run_irrigation(
+        "A105003001",
+        {"crop": "Vegetables"},
+        conn,
+        forecast_record=record,
+        retry_delay_s=0.0,
+    )
+    assert draft["plan_type"] == "water"
+    assert draft["status"] == "draft"
+    assert draft["forecast_model"] == "hybrid-residual-v1"
+    assert draft["horizon_days"] == horizon
+    assert draft["forecast_rain_included"] is True
+    assert set(draft["checks"].values()) == {1.0}
+    assert set(draft["gates"].values()) == {1.0}
+
+
+def test_model_hydro_has_no_gpl_imports():
+    hydro_dir = REPO_ROOT / "model" / "hydro"
+    py_files = sorted(hydro_dir.glob("*.py"))
+    assert py_files, "Expected Python modules in model/hydro"
+
+    forbidden_prefixes = ("benchmark.gr6j_cemaneige", "airgr", "rpy2")
+    violations: list[str] = []
+    for path in py_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    name = alias.name
+                    if any(name == p or name.startswith(f"{p}.") for p in forbidden_prefixes) or "gr6j_cemaneige" in name:
+                        violations.append(f"{path.name}:{node.lineno}: import {name}")
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if any(module == p or module.startswith(f"{p}.") for p in forbidden_prefixes) or "gr6j_cemaneige" in module:
+                    violations.append(f"{path.name}:{node.lineno}: from {module} import ...")
+    assert not violations, f"Forbidden GPL imports found: {violations}"

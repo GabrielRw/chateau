@@ -1,11 +1,12 @@
 --extra-index-url https://download.pytorch.org/whl/cpu
-torch
-timestral @ git+https://github.com/mistralai/timestral.git
-numpy
-pandas
-pyarrow
-clickhouse-connect
-fastapi
-uvicorn
-python-dotenv
-requests
+torch==2.16.0
+timestral @ git+https://github.com/mistralai/timestral.git@a534bdbd244d64f3d9d743f46c7bf6fc330ed4ff
+numpy==2.5.5
+pandas==3.1.2
+pyarrow==26.0.1
+scipy==1.18.1
+clickhouse-connect==1.14.0
+fastapi==0.168.5
+uvicorn==0.58.0
+python-dotenv==1.2.4
+requests==2.34.2

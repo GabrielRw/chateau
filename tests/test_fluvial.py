@@ -94,6 +94,7 @@ def test_live_fluvial_draft_follows_station_and_vessel(monkeypatch):
         "issued_at": "2025-08-07",
     })
     monkeypatch.setattr("live.benchmarks_available", lambda: False)
+    monkeypatch.setattr("live.last_observed", lambda _: None)
 
     def run(station_id, vessel_key, vessel_label, q20_m3_s):
         calls.append((station_id, vessel_key))

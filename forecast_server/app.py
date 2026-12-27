@@ -23,7 +23,7 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from timestral import TimestralForecaster
 
-from model.features import checkpoint, hydro_day, model_name
+from model.features import MODEL_REVISION, checkpoint, hydro_day, model_name
 
 CHECKPOINT = checkpoint()
 NAME = model_name()
@@ -35,7 +35,7 @@ app = FastAPI(title="Timestral forecast server")
 
 @lru_cache(maxsize=1)
 def forecaster() -> TimestralForecaster:
-    return TimestralForecaster.from_pretrained(CHECKPOINT)  # CPU by default
+    return TimestralForecaster.from_pretrained(CHECKPOINT, revision=MODEL_REVISION)  # CPU by default
 
 
 @lru_cache(maxsize=1)

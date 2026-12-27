@@ -19,6 +19,7 @@ CACHE = Path(__file__).resolve().parents[1] / "models_cache"
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = ROOT / "models" / "Timestral-28M"
 MODEL_ID = "mistralai/Timestral-28M"
+MODEL_REVISION = "49b26409ac87b5935539a5d8ffe7f397b720db47"
 CONTEXT_DAYS = 2920
 EMA_SPANS = (14, 60, 180)
 EMA_WARMUP_START = "1980-01-01"
@@ -159,7 +160,7 @@ def checkpoint() -> str:
 def forecaster():
     from timestral import TimestralForecaster
 
-    return TimestralForecaster.from_pretrained(checkpoint())
+    return TimestralForecaster.from_pretrained(checkpoint(), revision=MODEL_REVISION)
 
 
 def model_name() -> str:

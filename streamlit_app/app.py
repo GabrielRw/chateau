@@ -25,14 +25,24 @@ st.set_page_config(
     layout="wide",
 )
 
+demo_mode = os.environ.get("CHATEAU_DEMO_MODE", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+source_options = ["Sample", "Replay"] if demo_mode else ["Sample", "ClickHouse", "Replay"]
+
 with st.sidebar:
     source = st.segmented_control(
         "Data source",
-        ["Sample", "ClickHouse", "Replay"],
+        source_options,
         default="Sample",
         required=True,
         key="source",
     )
+    if demo_mode:
+        st.caption("Public demo mode · Sample and Replay only (no API keys or database access).")
     default_recommendations = os.environ.get("CHATEAU_RECOMMENDATIONS", "1").strip().lower() not in (
         "0",
         "false",
@@ -149,7 +159,10 @@ if not active_station_id:
     if live_source:
         st.caption("ClickHouse · The map shows stations with a stored forecast.")
     else:
-        st.caption(f"Sample · Select any of France's {len(stations)} river stations to explore a fictional forecast.")
+        st.caption(
+            f"Sample · Select any of France's {len(stations)} river stations. "
+            "Sample shows the same fictional series under every station name."
+        )
     picked_id, open_clicked = render_france_map(
         default_station,
         show_open_button=True,
@@ -168,7 +181,9 @@ else:
     station_id = active_station_id if active_station_id in stations else None
     meta = get_station_meta(station_id) if station_id else None
     data = sample
-    forecast_caption = "Sample forecast data"
+    forecast_caption = (
+        "Sample forecast data · Same fictional series shown under every station name"
+    )
     if live_source and station_id:
         try:
             live_data = live.load(station_id)

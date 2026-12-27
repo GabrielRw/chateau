@@ -139,3 +139,25 @@ def test_backtest_hydrographs_cover_all_30_stations():
     assert expected_cols.issubset(df.columns)
     assert df["regional_lstm_p50"].notna().all()
     assert df["gr6j_cemaneige_p50"].notna().all()
+
+
+def test_hydrograph_chart_filters_nans_in_vega_spec():
+    import json
+    from views.benchmark import load_backtest_hydrographs, _render_station_hydrograph
+    import streamlit as st
+    from unittest.mock import patch
+
+    df = load_backtest_hydrographs()
+    assert df is not None
+    captured_specs: list[str] = []
+    with (
+        patch.object(st, "altair_chart", side_effect=lambda ch, **_: captured_specs.append(ch.to_json())),
+        patch.object(st, "selectbox", side_effect=["timestral_28m_adapted", "All 2024 to 2025 windows"]),
+        patch.object(st, "columns", return_value=(st, st)),
+        patch.object(st, "subheader"),
+        patch.object(st, "caption"),
+    ):
+        _render_station_hydrograph("W271000101", df)
+    assert len(captured_specs) == 1
+    assert "NaN" not in captured_specs[0]
+    json.loads(captured_specs[0])

@@ -276,7 +276,7 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
     p50_col = f"{chosen_model}_p50"
     p90_col = f"{chosen_model}_p90"
     model_name = MODEL_LABELS[chosen_model]
-    band_label = f"{model_name} p10 to p90"
+    band_label = "p10 to p90 band"
     obs_label = "Observed"
     gr6j_label = MODEL_LABELS["gr6j_cemaneige"]
 
@@ -292,31 +292,27 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
     color_enc = alt.Color(
         "series:N",
         scale=alt.Scale(domain=domain, range=colors),
-        legend=alt.Legend(title=None, orient="top", symbolOpacity=1),
+        legend=alt.Legend(title=None, orient="top", symbolOpacity=1, labelLimit=200),
     )
 
     band_values = [
         {"target_date": str(r["target_date"]), "p10": float(r[p10_col]), "p90": float(r[p90_col]), "series": band_label}
         for _, r in view_df.iterrows()
+        if pd.notna(r[p10_col]) and pd.notna(r[p90_col])
     ]
-    band = (
-        alt.Chart(alt.Data(values=band_values))
-        .mark_area(opacity=0.25)
-        .encode(
-            x=date_enc,
-            y=alt.Y("p10:Q", title=flow_title, scale=alt.Scale(zero=False)),
-            y2="p90:Q",
-            color=color_enc,
-        )
-    )
-
     line_rows: list[dict[str, Any]] = []
     for _, r in view_df.iterrows():
         td = str(r["target_date"])
         if pd.notna(r["observed"]):
             line_rows.append({"target_date": td, "flow": float(r["observed"]), "series": obs_label})
-        line_rows.append({"target_date": td, "flow": float(r[p50_col]), "series": model_name})
-        line_rows.append({"target_date": td, "flow": float(r["gr6j_cemaneige_p50"]), "series": gr6j_label})
+        if pd.notna(r[p50_col]):
+            line_rows.append({"target_date": td, "flow": float(r[p50_col]), "series": model_name})
+        if pd.notna(r["gr6j_cemaneige_p50"]):
+            line_rows.append({"target_date": td, "flow": float(r["gr6j_cemaneige_p50"]), "series": gr6j_label})
+
+    if not band_values and not line_rows:
+        st.info("No forecast values are available for this station and window.")
+        return
 
     lines = (
         alt.Chart(alt.Data(values=line_rows))
@@ -340,9 +336,23 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
             ],
         )
     )
-    st.altair_chart((band + lines).properties(height=320), width="stretch")
+    if band_values:
+        band = (
+            alt.Chart(alt.Data(values=band_values))
+            .mark_area(opacity=0.25)
+            .encode(
+                x=date_enc,
+                y=alt.Y("p10:Q", title=flow_title, scale=alt.Scale(zero=False)),
+                y2="p90:Q",
+                color=color_enc,
+            )
+        )
+        chart = (band + lines).properties(height=320)
+    else:
+        chart = lines.properties(height=320)
+    st.altair_chart(chart, width="stretch")
 
-    valid = view_df.dropna(subset=["observed"])
+    valid = view_df.dropna(subset=["observed", p50_col, p10_col, p90_col, "gr6j_cemaneige_p50"])
     if not valid.empty:
         mae_model = float((valid[p50_col] - valid["observed"]).abs().mean())
         mae_gr6j = float((valid["gr6j_cemaneige_p50"] - valid["observed"]).abs().mean())

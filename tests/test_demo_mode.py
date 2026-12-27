@@ -53,6 +53,7 @@ def test_demo_mode_offers_benchmark_and_replay_only():
         assert any("Public demo mode" in c.value for c in app.caption)
         assert any("30 basin CAMELS-FR benchmark" in t.value for t in app.title)
         assert [tab.label for tab in app.tabs] == ["Overview & Regimes", "Station Explorer"]
+        assert any("Benchmark protocol and model inputs" in m.value for m in app.tabs[0].markdown)
 
         app.segmented_control(key="benchmark_weather_mode").set_value(
             "Observed weather (diagnostic)"

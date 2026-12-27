@@ -84,9 +84,9 @@ def load_frame(station_id: str, refresh: bool = False) -> pd.DataFrame:
     df["flow_m3s"] = flow.reindex(idx)
     df[["precip_mm", "temp_c"]] = wx[["precip_mm", "temp_c"]].astype(float).reindex(idx)
     df["precip_mm"] = hydro_day(df["precip_mm"], wx["wx_src"].reindex(idx) == 1)
-    from benchmark.gr6j_cemaneige import pe_oudin
+    from model.pet import oudin_pet
 
-    df["pet_mm"] = pe_oudin(idx, df["temp_c"].interpolate(limit_direction="both").to_numpy(), lat)
+    df["pet_mm"] = oudin_pet(idx, df["temp_c"].interpolate(limit_direction="both").to_numpy(), lat)
     df.attrs = {"lat": float(lat), "area_km2": float(area), "version": FRAME_VERSION}
     CACHE.mkdir(exist_ok=True)
     df.to_parquet(path)

@@ -45,7 +45,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from benchmark.gr6j_cemaneige import pe_oudin
+from model.pet import oudin_pet
 from model.features import fit_target, forecast_ab, hydro_day, load_frame, model_name
 
 MODEL_WEATHER = {"14d": "nwp", "90d": "esp"}
@@ -126,7 +126,7 @@ def blended_nwp(station_id: str, issued_at=None, days: int = 14, ch=None) -> pd.
     out["precip_mm"] = hydro_day(out["precip_mm"])  # Open-Meteo NWP onto the SAFRAN hydro-day
     lat = ch.query("SELECT lat FROM stations FINAL WHERE station_id = {s:String}",
                    parameters={"s": station_id}).first_row[0]
-    out["pet_mm"] = pe_oudin(idx, out["temp_c"].interpolate(limit_direction="both").to_numpy(), lat)
+    out["pet_mm"] = oudin_pet(idx, out["temp_c"].interpolate(limit_direction="both").to_numpy(), lat)
     out.attrs["nwp_issued_at"] = nwp_issue.date()
     return out
 

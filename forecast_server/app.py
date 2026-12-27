@@ -146,7 +146,7 @@ def timestral_from_frame(frame: pd.DataFrame, issues, horizon: int, batch: int =
 
 def future_weather(station_id: str, issued_at: date, lat: float) -> pd.DataFrame:
     """Open-Meteo forecast after issued_at (precip on the SAFRAN hydro-day, Oudin PET)."""
-    from benchmark.gr6j_cemaneige import pe_oudin
+    from model.pet import oudin_pet
 
     wx = clickhouse().query_df(
         "SELECT date, argMax(precip_mm, issued_at) AS precip_mm, "
@@ -155,7 +155,7 @@ def future_weather(station_id: str, issued_at: date, lat: float) -> pd.DataFrame
         parameters={"s": station_id, "d": issued_at})
     future = wx.set_index(pd.to_datetime(wx["date"]))[["precip_mm", "temp_c"]].astype(float)
     future["precip_mm"] = hydro_day(future["precip_mm"])
-    future["pet_mm"] = pe_oudin(future.index, future["temp_c"].to_numpy(), lat)
+    future["pet_mm"] = oudin_pet(future.index, future["temp_c"].to_numpy(), lat)
     return future
 
 

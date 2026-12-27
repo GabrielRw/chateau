@@ -238,28 +238,47 @@ def load_backtest_hydrographs() -> pd.DataFrame | None:
     return pd.read_csv(path)
 
 
+LEAD_DAY_RANGES: dict[str, tuple[int, int] | None] = {
+    "All (days 1 to 14)": None,
+    "Short (days 1 to 3)": (1, 3),
+    "Medium (days 4 to 7)": (4, 7),
+    "Extended (days 8 to 14)": (8, 14),
+}
+
+PROBABILISTIC_PRIORITY: tuple[str, ...] = (
+    "regional_lstm",
+    "hybrid_gr6j_residual",
+    "timestral_28m_adapted",
+    "timestral_28m_zs",
+)
+
+DETERMINISTIC_MODELS: tuple[str, ...] = (
+    "gr6j_cemaneige",
+    "gr6j_assimilated",
+)
+
+
 def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None:
     st_h = hydro_df[hydro_df["station_id"] == selected_id].copy()
     if st_h.empty:
         return
     st.subheader("Backtest hydrograph (archived NWP)", anchor=False)
+    st.caption(
+        "Each run predicts 14 days ahead from archived OpenMeteo NWP forecasts "
+        "(re issued every 14 days). Past context fed at issue date: "
+        "Regional LSTM 180 days, Timestral 28M 1,024 days, GR6J continuous state since 2011."
+    )
     issue_dates = sorted(st_h["issued_at"].unique().tolist())
     all_label = "All 2024 to 2025 windows"
     window_options = [all_label] + issue_dates
+    lead_options = list(LEAD_DAY_RANGES.keys())
 
     if st.session_state.get("benchmark_hydrograph_window") not in window_options:
         st.session_state["benchmark_hydrograph_window"] = all_label
+    if st.session_state.get("benchmark_hydrograph_lead") not in lead_options:
+        st.session_state["benchmark_hydrograph_lead"] = lead_options[0]
 
-    col_model, col_window = st.columns(2)
-    chosen_model = (
-        col_model.selectbox(
-            "Forecast model",
-            options=HYDROGRAPH_MODELS,
-            format_func=MODEL_LABELS.__getitem__,
-            key="benchmark_hydrograph_model",
-        )
-        or HYDROGRAPH_MODELS[0]
-    )
+    col_window, col_lead = st.columns(2)
     chosen_window = (
         col_window.selectbox(
             "Forecast window",
@@ -268,17 +287,116 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
         )
         or all_label
     )
+    chosen_lead = (
+        col_lead.selectbox(
+            "Lead days",
+            options=lead_options,
+            key="benchmark_hydrograph_lead",
+        )
+        or lead_options[0]
+    )
+
+    r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+    show_obs = r1c1.checkbox("Observed", value=True, key="hydro_show_observed")
+    show_lstm = r1c2.checkbox("Regional LSTM", value=True, key="hydro_show_regional_lstm")
+    show_hybrid = r1c3.checkbox("Hybrid GR6J", value=False, key="hydro_show_hybrid_gr6j_residual")
+    show_ts_adp = r1c4.checkbox("Timestral adapt.", value=False, key="hydro_show_timestral_28m_adapted")
+
+    r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+    show_ts_zs = r2c1.checkbox("Timestral ZS", value=False, key="hydro_show_timestral_28m_zs")
+    show_gr6j = r2c2.checkbox("GR6J CemaNeige", value=True, key="hydro_show_gr6j_cemaneige")
+    show_gr6j_assim = r2c3.checkbox("GR6J assim.", value=False, key="hydro_show_gr6j_assimilated")
+    show_band = r2c4.checkbox("p10 to p90 band", value=True, key="hydro_show_band")
+
+    selected_models: list[str] = []
+    for key, flag in (
+        ("regional_lstm", show_lstm),
+        ("hybrid_gr6j_residual", show_hybrid),
+        ("timestral_28m_adapted", show_ts_adp),
+        ("timestral_28m_zs", show_ts_zs),
+        ("gr6j_cemaneige", show_gr6j),
+        ("gr6j_assimilated", show_gr6j_assim),
+    ):
+        if flag:
+            selected_models.append(key)
+
+    if not show_obs and not selected_models:
+        if show_band:
+            st.info(
+                "Tick at least one probabilistic model (Regional LSTM, Hybrid GR6J, "
+                "Timestral adapt., or Timestral ZS) to display the p10 to p90 band."
+            )
+        else:
+            st.info("Tick at least one curve above to display the hydrograph.")
+        return
 
     view_df = st_h if chosen_window == all_label else st_h[st_h["issued_at"] == chosen_window].copy()
+    lead_range = LEAD_DAY_RANGES.get(chosen_lead)
+    if lead_range is not None:
+        lo_day, hi_day = lead_range
+        lead_days = (pd.to_datetime(view_df["target_date"]) - pd.to_datetime(view_df["issued_at"])).dt.days
+        view_df = view_df[(lead_days >= lo_day) & (lead_days <= hi_day)].copy()
     view_df = view_df.sort_values("target_date")
 
-    p10_col = f"{chosen_model}_p10"
-    p50_col = f"{chosen_model}_p50"
-    p90_col = f"{chosen_model}_p90"
-    model_name = MODEL_LABELS[chosen_model]
-    band_label = "p10 to p90 band"
+    if view_df.empty:
+        st.info("No forecast values match this station, window, and lead day filter.")
+        return
+
     obs_label = "Observed"
-    gr6j_label = MODEL_LABELS["gr6j_cemaneige"]
+    band_model = (
+        next((m for m in PROBABILISTIC_PRIORITY if m in selected_models), None)
+        if show_band
+        else None
+    )
+    band_label = f"{MODEL_LABELS[band_model]} band" if band_model else None
+
+    line_domain: list[str] = []
+    line_colors: list[str] = []
+    dash_patterns: list[list[int]] = []
+    if show_obs:
+        line_domain.append(obs_label)
+        line_colors.append("#0E7490")
+        dash_patterns.append([1, 0])
+    for m in selected_models:
+        label = MODEL_LABELS[m]
+        line_domain.append(label)
+        line_colors.append(MODEL_COLORS[label])
+        dash_patterns.append([2, 3] if m in DETERMINISTIC_MODELS else [6, 3])
+
+    color_domain = list(line_domain)
+    color_range = list(line_colors)
+    if band_model and band_label:
+        color_domain.append(band_label)
+        color_range.append(MODEL_COLORS[MODEL_LABELS[band_model]])
+
+    band_values: list[dict[str, Any]] = []
+    if band_model and band_label:
+        p10_col = f"{band_model}_p10"
+        p90_col = f"{band_model}_p90"
+        for _, r in view_df.iterrows():
+            if pd.notna(r[p10_col]) and pd.notna(r[p90_col]):
+                band_values.append(
+                    {
+                        "target_date": str(r["target_date"]),
+                        "p10": float(r[p10_col]),
+                        "p90": float(r[p90_col]),
+                        "series": band_label,
+                    }
+                )
+
+    line_rows: list[dict[str, Any]] = []
+    for _, r in view_df.iterrows():
+        td = str(r["target_date"])
+        if show_obs and pd.notna(r["observed"]):
+            line_rows.append({"target_date": td, "flow": float(r["observed"]), "series": obs_label})
+        for m in selected_models:
+            col = f"{m}_p50"
+            if col in view_df.columns and pd.notna(r[col]):
+                line_rows.append({"target_date": td, "flow": float(r[col]), "series": MODEL_LABELS[m]})
+
+    if not band_values and not line_rows:
+        st.info("No forecast values are available for the selected curves and window.")
+        return
 
     date_enc = alt.X(
         "target_date:T",
@@ -287,59 +405,17 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
         axis=alt.Axis(format="%b %d" if chosen_window != all_label else "%b %Y", tickCount=6),
     )
     flow_title = "River flow (m³/s)"
-    domain = [obs_label, model_name, gr6j_label, band_label]
-    colors = ["#0E7490", MODEL_COLORS[model_name], "#94A3B8", "#38BDF8"]
     color_enc = alt.Color(
         "series:N",
-        scale=alt.Scale(domain=domain, range=colors),
+        scale=alt.Scale(domain=color_domain, range=color_range),
         legend=alt.Legend(title=None, orient="top", symbolOpacity=1, labelLimit=200),
     )
 
-    band_values = [
-        {"target_date": str(r["target_date"]), "p10": float(r[p10_col]), "p90": float(r[p90_col]), "series": band_label}
-        for _, r in view_df.iterrows()
-        if pd.notna(r[p10_col]) and pd.notna(r[p90_col])
-    ]
-    line_rows: list[dict[str, Any]] = []
-    for _, r in view_df.iterrows():
-        td = str(r["target_date"])
-        if pd.notna(r["observed"]):
-            line_rows.append({"target_date": td, "flow": float(r["observed"]), "series": obs_label})
-        if pd.notna(r[p50_col]):
-            line_rows.append({"target_date": td, "flow": float(r[p50_col]), "series": model_name})
-        if pd.notna(r["gr6j_cemaneige_p50"]):
-            line_rows.append({"target_date": td, "flow": float(r["gr6j_cemaneige_p50"]), "series": gr6j_label})
-
-    if not band_values and not line_rows:
-        st.info("No forecast values are available for this station and window.")
-        return
-
-    lines = (
-        alt.Chart(alt.Data(values=line_rows))
-        .mark_line(strokeWidth=2.2)
-        .encode(
-            x=date_enc,
-            y=alt.Y("flow:Q", title=flow_title, scale=alt.Scale(zero=False)),
-            color=color_enc,
-            strokeDash=alt.StrokeDash(
-                "series:N",
-                scale=alt.Scale(
-                    domain=[obs_label, model_name, gr6j_label],
-                    range=[[1, 0], [6, 3], [2, 3]],
-                ),
-                legend=None,
-            ),
-            tooltip=[
-                alt.Tooltip("target_date:T", title="Date"),
-                alt.Tooltip("series:N", title="Series"),
-                alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
-            ],
-        )
-    )
+    layers: list[alt.Chart] = []
     if band_values:
-        band = (
+        layers.append(
             alt.Chart(alt.Data(values=band_values))
-            .mark_area(opacity=0.25)
+            .mark_area(opacity=0.22)
             .encode(
                 x=date_enc,
                 y=alt.Y("p10:Q", title=flow_title, scale=alt.Scale(zero=False)),
@@ -347,21 +423,53 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
                 color=color_enc,
             )
         )
-        chart = (band + lines).properties(height=320)
-    else:
-        chart = lines.properties(height=320)
+    if line_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=line_rows))
+            .mark_line(strokeWidth=2.2)
+            .encode(
+                x=date_enc,
+                y=alt.Y("flow:Q", title=flow_title, scale=alt.Scale(zero=False)),
+                color=color_enc,
+                strokeDash=alt.StrokeDash(
+                    "series:N",
+                    scale=alt.Scale(domain=line_domain, range=dash_patterns),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("target_date:T", title="Date"),
+                    alt.Tooltip("series:N", title="Series"),
+                    alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+                ],
+            )
+        )
+
+    chart = (layers[0] if len(layers) == 1 else layers[0] + layers[1]).properties(height=320)
     st.altair_chart(chart, width="stretch")
 
-    valid = view_df.dropna(subset=["observed", p50_col, p10_col, p90_col, "gr6j_cemaneige_p50"])
-    if not valid.empty:
-        mae_model = float((valid[p50_col] - valid["observed"]).abs().mean())
-        mae_gr6j = float((valid["gr6j_cemaneige_p50"] - valid["observed"]).abs().mean())
-        cov = float(((valid["observed"] >= valid[p10_col]) & (valid["observed"] <= valid[p90_col])).mean())
-        window_note = "across all shown windows" if chosen_window == all_label else f"for 14 day run issued {chosen_window}"
-        st.caption(
-            f"{model_name} {window_note}: MAE **{mae_model:.2f} m³/s**, "
-            f"80% interval coverage **{cov:.0%}** · GR6J CemaNeige MAE **{mae_gr6j:.2f} m³/s**."
-        )
+    metric_parts: list[str] = []
+    for m in selected_models:
+        p50_col = f"{m}_p50"
+        if m in PROBABILISTIC_PRIORITY:
+            p10_col = f"{m}_p10"
+            p90_col = f"{m}_p90"
+            valid = view_df.dropna(subset=["observed", p50_col, p10_col, p90_col])
+            if valid.empty:
+                continue
+            mae_val = float((valid[p50_col] - valid["observed"]).abs().mean())
+            cov_val = float(((valid["observed"] >= valid[p10_col]) & (valid["observed"] <= valid[p90_col])).mean())
+            metric_parts.append(f"{MODEL_LABELS[m]}: MAE **{mae_val:.2f} m³/s**, 80% cov **{cov_val:.0%}**")
+        else:
+            valid = view_df.dropna(subset=["observed", p50_col])
+            if valid.empty:
+                continue
+            mae_val = float((valid[p50_col] - valid["observed"]).abs().mean())
+            metric_parts.append(f"{MODEL_LABELS[m]}: MAE **{mae_val:.2f} m³/s**")
+
+    if metric_parts:
+        st.caption(" · ".join(metric_parts))
+    if show_band and band_model:
+        st.caption(f"Shaded band shows {MODEL_LABELS[band_model]} p10 to p90 interval.")
 
 
 def _head_to_head(df: pd.DataFrame, baseline: str) -> list[tuple[str, int, int]]:

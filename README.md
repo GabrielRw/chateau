@@ -38,7 +38,30 @@ Later changes in this fork (separate from the hackathon version):
 
 ## Results and limits
 
-[Upstream pull request 17](https://github.com/kacigaya/mistral-hackathon/pull/17) reports the following average absolute errors (MAE, in m³/s, lower is better) pooled over 12 issue dates in 2026 on station `U122401001`:
+### Preregistered 30 basin benchmark (archived NWP forecasts)
+
+See [benchmark/multi_basin/results/REPORT.md](benchmark/multi_basin/results/REPORT.md), [summary.json](benchmark/multi_basin/results/summary.json), and [per_station.csv](benchmark/multi_basin/results/per_station.csv) for full committed results across 30 stratified `CAMELS-FR` stations (5 regimes, 6 basins each, train `2012` to `2019`, validation and conformal calibration `2020` to `2021`, held out test `2022-06-01` to `2025-11-30`, 91 non overlapping 14 day windows per basin, **archived OpenMeteo NWP forecasts**).
+
+| Model | Median KGE ↑ | Median NSE ↑ | Median log NSE ↑ | Median MAE ↓ | Median CRPS ↓ | 80% Cov | Peak Timing (d) ↓ | Low KGE ↑ | Wins vs GR6J | Wins vs Assim. GR6J |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `gr6j_cemaneige` (open loop) | 0.510 | 0.379 | 0.400 | 0.903 | 0.903 | 0.00 | 3.08 | -1.855 | baseline | 0/30 |
+| `gr6j_assimilated` | 0.687 | 0.603 | 0.602 | 0.799 | 0.799 | 0.00 | 3.55 | -1.263 | 30/30 | baseline |
+| `timestral_28m_zs` (zero shot) | 0.749 | 0.747 | 0.865 | 0.452 | 0.320 | 0.80 | 2.59 | 0.533 | 21/30 | 18/30 |
+| `timestral_28m_adapted` | 0.771 | 0.769 | 0.891 | 0.435 | 0.307 | 0.77 | 2.45 | **0.633** | 23/30 | 19/30 |
+| `regional_lstm` | 0.827 | **0.821** | **0.904** | **0.374** | **0.266** | 0.77 | **2.35** | 0.496 | 26/30 | **23/30** |
+| `hybrid_gr6j_residual` | **0.833** | 0.756 | 0.878 | 0.488 | 0.318 | 0.74 | 2.59 | 0.279 | 26/30 | 22/30 |
+
+Key takeaways and honest limits:
+
+* `regional_lstm` wins overall median NSE, log NSE, MAE, CRPS, peak timing error, and high flow KGE, and leads `alpine_snow`, `karst_groundwater`, and `large_mainstem` (with upstream gauges).
+* `hybrid_gr6j_residual` wins overall median KGE (`0.833`), `mediterranean_dry` (`0.695`), and `oceanic_pluvial` (`0.922`).
+* `timestral_28m_adapted` wins drought low flow KGE (`0.633` vs `0.533` zero shot, `0.496` LSTM, and `-1.263` assimilated GR6J) and reaches `0.875` KGE on observed oracle weather (highest of all 6 models).
+* GR6J still wins on specific basins: open loop `gr6j_cemaneige` beats `timestral_28m_zs` on 9/30 basins, `timestral_28m_adapted` on 7/30, and `regional_lstm` on 4/30 (`Y532501001`, `M068061010`, `J320571001`, `J272301001`), and beats both zero shot and adapted Timestral on the `mediterranean_dry` regime median.
+* Fairness caveat: GR6J used single point OpenMeteo forcing and Python `maxiter=40` KGE calibration rather than catchment averaged SAFRAN forcing or full `airGR` log NSE optimization; deterministic GR6J outputs have no interval (`coverage_80 = 0.00`).
+
+### Earlier hackathon single station figure (upstream PR 17)
+
+For historical reference, [upstream pull request 17](https://github.com/kacigaya/mistral-hackathon/pull/17) reported average absolute errors (MAE, in m³/s, lower is better) over 12 issue dates in 2026 on station `U122401001` using **observed weather**:
 
 | Model | Average error (m³/s) |
 |---|---:|
@@ -46,11 +69,7 @@ Later changes in this fork (separate from the hackathon version):
 | Plain Timestral | 0.94 |
 | Chat'eau with storm component | 1.04 |
 
-Key caveats and known limits:
-
-* **No result files are committed in this repository** for those PR 17 figures; they come solely from the PR 17 description.
-* **Observed weather was used** in that comparison, as confirmed in PR 17 (`observed weather` over the horizon), so those errors do not measure live performance with archived weather forecasts.
-* **GR6J wins** that 12 date comparison on MAE (`0.84` vs `0.94` for plain Timestral and `1.04` for Chat'eau).
+No result files are committed in this repository for those PR 17 figures.
 * **Map vs stored forecasts**: the map lists 654 French gauging stations, but stored forecasts exist only for stations that have been run.
 * **Separation does not guarantee accuracy**: recommendation code is separated from forecasting (`streamlit_app/copilot/records.py`, `rules.py`, `workflow.py`), but advice still depends on the forecast being right. Uncertainty intervals and missing rain warnings must reach the plan and human reviewer.
 * **Agent evaluation status**: [evals/](evals/README.md) contains 20 fixed offline cases verified against fake LLM outputs only. Live Mistral Large 4 runs comparing the full workflow against a single call baseline await spend approval (estimated ~\$0.1490 combined).

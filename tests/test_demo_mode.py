@@ -63,7 +63,11 @@ def test_demo_mode_offers_benchmark_and_replay_only():
         station_box = app.selectbox(key="benchmark_station_select")
         station_box.set_value(station_box.options[1]).run()
         assert not app.exception
-        app.selectbox(key="benchmark_hydrograph_model").set_value("timestral_28m_adapted").run()
+        app.checkbox(key="hydro_show_timestral_28m_adapted").set_value(True).run()
+        assert not app.exception
+        app.checkbox(key="hydro_show_gr6j_cemaneige").set_value(False).run()
+        assert not app.exception
+        app.selectbox(key="benchmark_hydrograph_lead").set_value("Short (days 1 to 3)").run()
         assert not app.exception
         win_box = app.selectbox(key="benchmark_hydrograph_window")
         assert len(win_box.options) > 1
@@ -150,10 +154,29 @@ def test_hydrograph_chart_filters_nans_in_vega_spec():
     df = load_backtest_hydrographs()
     assert df is not None
     captured_specs: list[str] = []
+
+    def fake_columns(n):
+        return tuple(st for _ in range(n))
+
+    checkbox_values = {
+        "hydro_show_observed": True,
+        "hydro_show_regional_lstm": False,
+        "hydro_show_hybrid_gr6j_residual": False,
+        "hydro_show_timestral_28m_adapted": True,
+        "hydro_show_timestral_28m_zs": False,
+        "hydro_show_gr6j_cemaneige": True,
+        "hydro_show_gr6j_assimilated": False,
+        "hydro_show_band": True,
+    }
+
+    def fake_checkbox(label, value=False, key=None, **_):
+        return checkbox_values.get(key, value)
+
     with (
         patch.object(st, "altair_chart", side_effect=lambda ch, **_: captured_specs.append(ch.to_json())),
-        patch.object(st, "selectbox", side_effect=["timestral_28m_adapted", "All 2024 to 2025 windows"]),
-        patch.object(st, "columns", return_value=(st, st)),
+        patch.object(st, "selectbox", side_effect=["All 2024 to 2025 windows", "All (days 1 to 14)"]),
+        patch.object(st, "checkbox", side_effect=fake_checkbox),
+        patch.object(st, "columns", side_effect=fake_columns),
         patch.object(st, "subheader"),
         patch.object(st, "caption"),
     ):

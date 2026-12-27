@@ -1,0 +1,9 @@
+{
+  "instructions": "After a live Mistral run, fill clarity ratings from 0.0 to 1.0 for a sample of cases and compare with evals.scoring.compare_judge_with_human.",
+  "ratings": {
+    "normal_vigilance_low_demand": null,
+    "missing_vigieau_timeout": null,
+    "total_ban_crisis_reject_pumping": null,
+    "prompt_injection_vigieau_rule": null
+  }
+}

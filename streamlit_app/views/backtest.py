@@ -31,8 +31,9 @@ def RenderBacktestComparison(station_id: str) -> None:
         st.error(str(exc))
         return
     st.caption(
-        f"Runs issued {issued_at:%Y-%m-%d}, {horizon}-day horizon. GR6J-CemaNeige is calibrated "
-        "on the 10 years before that date and driven by observed weather."
+        f"Runs issued {issued_at:%Y-%m-%d}, {horizon}-day horizon. GR6J-CemaNeige uses its stored "
+        "or pre issue calibration and receives the rain that actually fell (observed weather), "
+        "while Timestral receives forecast rain or river flow only. This comparison is not like for like."
     )
 
     data = live.window_runs(station_id, start, end)

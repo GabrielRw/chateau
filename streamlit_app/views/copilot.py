@@ -25,12 +25,15 @@ def RenderCopilot(
 ) -> None:
     with st.container(border=True):
         st.header("Water-saving plan", anchor=False)
-        st.write(
-            "Sample scenario · A vegetable grower wants to adjust the next irrigation without withdrawing more water."
-        )
         if not live_source:
+            st.write(
+                "Sample scenario · A vegetable grower wants to adjust the next irrigation without withdrawing more water."
+            )
             RenderSampleDraft(sample, station_id)
             return
+        st.write(
+            "Farm profile · A vegetable grower adjusting irrigation without withdrawing extra water."
+        )
         if station_id is None:
             st.info("Pick a river station on the Map tab to draft a plan.")
             return

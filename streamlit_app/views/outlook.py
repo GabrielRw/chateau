@@ -7,7 +7,7 @@ from views.forecast import RenderForecast
 
 MAX_DAYS = 90
 MODELS = {
-    "chateau": "Chat'eau (Timestral + storm head)",
+    "chateau": "Chat'eau (Timestral A+B, plus storm head when fitted)",
     "timestral": "Timestral-28M",
 }
 

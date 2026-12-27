@@ -12,7 +12,14 @@ from mistralai.client.errors import NoResponseError
 from mistralai.client.errors.mistralerror import MistralError
 
 from copilot import adapters, rules, services, specialists, telemetry, workflow
-from copilot.ports import Connections, CopilotError, ReviewError, ToolError, parse_arguments
+from copilot.ports import (
+    Connections,
+    CopilotError,
+    PlanRejectedError,
+    ReviewError,
+    ToolError,
+    parse_arguments,
+)
 from copilot.records import ForecastRecord, forecast_record_from_payload
 from copilot.services import tracer
 from copilot.tools import dispatch, specs

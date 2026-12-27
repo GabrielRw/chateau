@@ -18,6 +18,7 @@ from copilot.ports import (
     Connections,
     CopilotError,
     LLMResponse,
+    PlanRejectedError,
     PlanStore,
     ReviewError,
     ToolError,
@@ -110,6 +111,7 @@ IRRIGATION_PLAN_SCHEMA: dict[str, Any] = {
                     "date": {"type": "string"},
                     "action": {"enum": ["water", "water_less", "skip"]},
                     "advice": {"type": "string", "maxLength": 200},
+                    "planned_volume_m3": {"type": "number", "minimum": 0},
                 },
                 "required": ["date", "action", "advice"],
                 "additionalProperties": False,
@@ -187,9 +189,10 @@ Rules:
 4. If a tool fails or data is missing, name the gap in data_gaps.
 5. Write for a farmer, not an expert. Use short sentences and everyday words. Say "river flow", never "p10" or "p90".
 6. summary: one or two sentences about the whole period. Include the expected median flow and low-to-high range on a key day.
-7. days: one entry for each forecast day. action is water, water_less or skip. advice says what to do and why in one or two short sentences, for example "You can water early in the morning. No rain is expected." or "Do not water. 19 mm of rain is expected."
-8. evidence: copy the p10 and p90 values from the forecast for the key days.
-9. Finish by calling submit_plan."""
+7. days: one entry for each forecast day. action is water, water_less or skip. Include planned_volume_m3 (0 for skip, below daily baseline for water_less, within baseline for water). advice says what to do and why in one or two short sentences, for example "You can water early in the morning. No rain is expected." or "Do not water. 19 mm of rain is expected."
+8. evidence: copy the p10 and p90 values from the forecast for the key days. Any river flow figure mentioned in summary or advice must match the forecast.
+9. If VigiEau restrictions could not be checked, only use action skip with planned_volume_m3 0 and name the gap in data_gaps.
+10. Finish by calling submit_plan."""
 
 IRRIGATION_PLANNER_PROMPT = """You are the planning orchestrator of a drought copilot for a farmer in France.
 Choose the specialist agents that must run before the final plan is drafted, in order.
@@ -723,7 +726,7 @@ def run_propose(
     tracker: telemetry.RunTracker,
 ) -> dict[str, Any] | None:
     with tracker.step("Drafter", model, "Prepare a daily draft using the critic review") as entry:
-        instructions = prompt.partition("9. Finish")[0].partition("Finish with submit_plan")[0].rstrip()
+        instructions = prompt.partition("10. Finish")[0].partition("9. Finish")[0].partition("Finish with submit_plan")[0].rstrip()
         messages = [
             {
                 "role": "system",
@@ -867,6 +870,49 @@ def draft_irrigation_plan(
     raise CopilotError(f"The model did not submit a plan in {MAX_ROUNDS} rounds.")
 
 
+def _retry_irrigation_plan(
+    connections: Connections,
+    model: str,
+    farmer: dict[str, Any],
+    forecast: ForecastRecord,
+    restrictions: dict[str, Any] | None,
+    previous_plan: dict[str, Any],
+    errors: tuple[str, ...],
+    *,
+    retry_delay_s: float = 2.0,
+) -> dict[str, Any]:
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": IRRIGATION_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "task": "Your previous plan failed blocking safety checks. Fix every listed error and call submit_plan.",
+                    "errors": list(errors),
+                    "previous_plan": previous_plan,
+                    "farmer": farmer,
+                    "forecast": forecast.to_tool_dict(),
+                    "restrictions": restrictions,
+                }
+            ),
+        },
+    ]
+    effort = "low" if model == "mistral-large-4-0" else None
+    reply = complete_with_retry(
+        connections,
+        model,
+        messages,
+        [submit_spec()],
+        reasoning_effort=effort,
+        retry_delay_s=retry_delay_s,
+    )
+    calls = reply.get("tool_calls") or []
+    for call in calls:
+        if call["function"]["name"] == SUBMIT:
+            return parse_arguments(call["function"]["arguments"], IRRIGATION_PLAN_SCHEMA)
+    raise ToolError("Model did not resubmit a valid plan.")
+
+
 def _resolve_forecast_record(
     station_id: str,
     supplied: ForecastRecord | None,
@@ -984,6 +1030,89 @@ def run_irrigation(
             if resolved is None or not resolved.days:
                 raise CopilotError("A stored forecast is required to draft a plan.")
             restrictions = results.get("get_water_restrictions")
+            blocking = rules.evaluate_irrigation_blocking_checks(
+                plan, resolved, restrictions, farmer=farmer
+            )
+            with connections.tracer.start_observation(
+                name="blocking-checks", input={"attempt": 1}
+            ) as check_span:
+                check_span.update(
+                    output={
+                        "passed": blocking.passed,
+                        "checks": blocking.checks,
+                        "errors": list(blocking.errors),
+                    },
+                    **({} if blocking.passed else {"level": "WARNING", "status_message": "; ".join(blocking.errors)}),
+                )
+
+            retried = False
+            if not blocking.passed:
+                retried = True
+                with tracker.step(
+                    "Safety retry", model, "Fix blocking safety check errors and resubmit"
+                ) as retry_entry:
+                    try:
+                        plan = _retry_irrigation_plan(
+                            connections,
+                            model,
+                            farmer,
+                            resolved,
+                            restrictions,
+                            plan,
+                            blocking.errors,
+                            retry_delay_s=retry_delay_s,
+                        )
+                    except (ToolError, *connections.llm.error_types) as error:
+                        retry_entry["status"] = "error"
+                        retry_entry["detail"] = str(error)
+                        blocking = rules.BlockingCheckResult(
+                            passed=False,
+                            checks=blocking.checks,
+                            errors=(*blocking.errors, f"Retry failed: {error}"),
+                        )
+                    else:
+                        blocking = rules.evaluate_irrigation_blocking_checks(
+                            plan, resolved, restrictions, farmer=farmer
+                        )
+                with connections.tracer.start_observation(
+                    name="blocking-checks", input={"attempt": 2}
+                ) as retry_span:
+                    retry_span.update(
+                        output={
+                            "passed": blocking.passed,
+                            "checks": blocking.checks,
+                            "errors": list(blocking.errors),
+                        },
+                        **({} if blocking.passed else {"level": "ERROR", "status_message": "; ".join(blocking.errors)}),
+                    )
+
+            for name, value in blocking.checks.items():
+                root.score_trace(name=name, value=value)
+            root.score_trace(
+                name="blocking_checks_passed",
+                value=float(blocking.passed),
+                comment="; ".join(blocking.errors) if blocking.errors else None,
+            )
+
+            if not blocking.passed:
+                trace_url = connections.tracer.get_trace_url(root.trace_id)
+                message = "; ".join(blocking.errors)
+                root.update(
+                    level="ERROR",
+                    status_message=message,
+                    output={
+                        "status": "rejected",
+                        "errors": list(blocking.errors),
+                        "blocking_checks": blocking.checks,
+                    },
+                )
+                raise PlanRejectedError(
+                    blocking.errors,
+                    checks=blocking.checks,
+                    trace_id=root.trace_id,
+                    trace_url=trace_url,
+                )
+
             checks = rules.irrigation_rule_checks(
                 plan, resolved, restrictions, tool_results=results
             )
@@ -1010,7 +1139,7 @@ def run_irrigation(
                         value=float(verdict[name]),
                         comment=verdict["reason"],
                     )
-            evaluations = {**checks, **gates}
+            evaluations = {**blocking.checks, **checks, **gates}
             if verdict:
                 evaluations.update(
                     {
@@ -1037,6 +1166,8 @@ def run_irrigation(
                 "horizon_days": resolved.horizon_days,
                 "specialist_reports": reports,
                 "critic": review,
+                "blocking_checks": blocking.checks,
+                "safety_retried": retried,
                 "checks": checks,
                 "gates": gates,
                 "judge": verdict,

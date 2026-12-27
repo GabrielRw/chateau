@@ -1,12 +1,11 @@
 # Public Offline Demo Hosting Guide
 
-The public demo entrypoint [streamlit_app/demo_app.py](../streamlit_app/demo_app.py) forces `CHATEAU_DEMO_MODE=1` and serves **Benchmark** and **Replay** only. It requires no `.env` file, no Mistral API key, no ClickHouse credentials, and no Langfuse keys.
+The public demo entrypoint [streamlit_app/demo_app.py](../streamlit_app/demo_app.py) forces `CHATEAU_DEMO_MODE=1` and serves **Benchmark** and **Replay** only. Recommendation views and Mistral API connections are currently disabled in the UI (forecast and benchmark only). It requires no `.env` file, no Mistral API key, no ClickHouse credentials, and no Langfuse keys.
 
 ## What visitors see
 
 * **Benchmark** (default landing view): interactive 30 basin `CAMELS-FR` results loaded from committed files in `benchmark/multi_basin/`, comparing open loop GR6J, assimilated GR6J, zero shot and adapted `Timestral-28M`, regional probabilistic LSTM, and hybrid GR6J residual on archived OpenMeteo NWP forecasts and observed weather diagnostics.
-* **Replay**: shows the captured historical ClickHouse irrigation run from local file `streamlit_app/data/samples/replay.json` with a `"Flow only, no rain included."` notice, collapsed agent handoff and score expanders for a cleaner layout, and wrapped SQL blocks.
-* **Recommendations toggle**: visitors can switch recommendations off in the sidebar on Replay to inspect forecasts alone.
+* **Replay**: shows the captured historical ClickHouse and Timestral forecast and backtest from local file `streamlit_app/data/samples/replay.json` with a `"Flow only, no rain included."` notice and wrapped SQL blocks. No recommendation plans or Mistral API calls appear in the UI.
 * **No Sample or ClickHouse option**: fictional Sample mode has been removed completely, and live database mode is hidden in demo mode.
 
 ## Local clean clone launch

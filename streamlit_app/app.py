@@ -1,18 +1,14 @@
 import base64
 import json
 import os
-from datetime import date
 from pathlib import Path
 
-import incidents
 import live
 import streamlit as st
 from clickhouse_connect.driver.exceptions import ClickHouseError
 from copilot.records import infer_rain_included
 from views.backtest import RenderBacktestComparison
 from views.benchmark import RenderBenchmark
-from views.copilot import RenderCopilot, RenderDraft, RenderRunExtras
-from views.fluvial import RenderFluvialCopilot
 from views.forecast import RenderBacktest, RenderForecast, RenderForecastEvidence
 from views.map import get_station_meta, load_france_stations, render_france_map
 from views.outlook import RenderCustomForecast
@@ -33,12 +29,6 @@ demo_mode = os.environ.get("CHATEAU_DEMO_MODE", "").strip().lower() in (
     "on",
 )
 source_options = ["Benchmark", "Replay"] if demo_mode else ["Benchmark", "Replay", "ClickHouse"]
-default_recommendations = os.environ.get("CHATEAU_RECOMMENDATIONS", "1").strip().lower() not in (
-    "0",
-    "false",
-    "no",
-    "off",
-)
 
 with st.sidebar:
     source = st.segmented_control(
@@ -50,16 +40,6 @@ with st.sidebar:
     )
     if demo_mode:
         st.caption("Public demo mode · Benchmark and Replay only (no API keys or database access).")
-    if source != "Benchmark":
-        show_recommendations = st.toggle(
-            "Show recommendations",
-            value=default_recommendations,
-            key="show_recommendations",
-        )
-    else:
-        show_recommendations = default_recommendations
-
-live_source = source == "ClickHouse"
 
 
 @st.cache_data(show_spinner=False)
@@ -107,7 +87,7 @@ if source == "Replay":
     st.caption(f"Offline replay · {replay['model']} issued {replay['issued_at']}")
     bulletin, backtest = st.tabs(["Bulletin", "Backtest"])
     with bulletin:
-        st.info("Simulated low flow drill with captured ClickHouse forecasts and agent responses.")
+        st.info("Captured ClickHouse and Timestral forecast run (forecast and backtest only).")
         RenderForecast(
             replay["observed"],
             replay["forecast"],
@@ -117,12 +97,6 @@ if source == "Replay":
             rain_included=infer_rain_included(replay.get("model", "")),
         )
         RenderForecastEvidence(replay, replay["forecast_sql"])
-        if show_recommendations:
-            RenderDraft(replay["draft"])
-            RenderRunExtras(replay["draft"])
-            st.caption("Captured decision status · Awaiting review")
-        else:
-            st.caption("Recommendations are switched off.")
     with backtest:
         RenderBacktest(
             replay["backtest"],
@@ -134,12 +108,6 @@ if source == "Replay":
                 "using archived NWP forecasts."
             ),
         )
-    st.stop()
-
-try:
-    farmer = json.loads((data_dir / "farmer.json").read_text(encoding="utf-8"))
-except (OSError, ValueError):
-    st.error("Could not load farmer.json. Check the data directory and reload the page.")
     st.stop()
 
 catalog = load_france_stations()
@@ -176,7 +144,6 @@ if not active_station_id:
     if open_clicked and picked_id:
         st.session_state["active_station_id"] = picked_id
         st.session_state["last_station_id"] = picked_id
-        st.session_state["draft_visible"] = False
         st.rerun()
 else:
     if st.button("← Back to France map", key="back_to_france_map"):
@@ -217,8 +184,6 @@ else:
         except (ClickHouseError, OSError):
             st.error("Could not load the forecast from ClickHouse. Try again.")
     with bulletin:
-        q20 = float(meta["q20_m3_s"]) if meta else 0.0
-        incident = incidents.low_flow(data["forecast"], q20, date.today())
         RenderForecast(
             data["observed"],
             data["forecast"],
@@ -228,36 +193,6 @@ else:
             rain_included=data.get("rain_included", infer_rain_included(data.get("model", ""))),
         )
         RenderForecastEvidence(data, live.forecast_sql())
-        if show_recommendations:
-            sector = (
-                st.segmented_control(
-                    "Copilot mode",
-                    ["Irrigation (Farm)", "Fluvial Transport (Barges)"],
-                    default="Irrigation (Farm)",
-                    label_visibility="collapsed",
-                    key="copilot_sector_mode",
-                )
-                or "Irrigation (Farm)"
-            )
-            if sector == "Fluvial Transport (Barges)":
-                RenderFluvialCopilot(
-                    station_id,
-                    meta["name"] if meta else "Selected river",
-                    data["forecast"],
-                    q20,
-                    live_source=True,
-                    incident=incident,
-                )
-            else:
-                RenderCopilot(
-                    farmer,
-                    station_id,
-                    stations.get(station_id),
-                    live_source=True,
-                    incident=incident,
-                )
-        else:
-            st.caption("Recommendations are switched off.")
     with backtest:
         try:
             if live.benchmarks_available():

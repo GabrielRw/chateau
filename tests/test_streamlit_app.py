@@ -159,53 +159,31 @@ class liveCopilotTest(unittest.TestCase):
         app = AppTest.from_file(str(app_dir / "app.py"), default_timeout=10).run()
         return app.segmented_control(key="source").set_value("ClickHouse").run()
 
-    def testLiveDraftShowsDayPlanAwaitingReview(self, _, run):
+    def testLiveStationForecastAndBacktestWithoutRecommendations(self, _, run):
         app = self.clickhouse_app()
         app.button(key="open_river_bulletin").click().run()
-        next(b for b in app.button if "Draft" in b.label).click().run()
         self.assertFalse(app.exception)
-        run.assert_called_once_with("O001004003", ANY)
-        self.assertIn("VigiEau did not answer.", app.warning[0].value)
         self.assertTrue(any("timestral-28m issued" in item.value for item in app.caption))
         self.assertTrue(any("each model" in item.value for item in app.tabs[1].header))
-        plan = next(t.value for t in app.table if "Day" in t.value.columns)
-        self.assertEqual(list(plan["Day"]), ["Wednesday 13 Aug", "Thursday 14 Aug"])
-        self.assertEqual(list(plan["What to do"]), ["Water less", "Do not water"])
-        self.assertEqual(list(plan["Rain (mm)"]), ["0.0", "19.1"])
-        self.assertEqual(
-            list(plan["River flow (m³/s)"]), ["2.30 to 3.10", "2.20 to 3.00"]
-        )
-        self.assertEqual(len(app.tabs[0].get("vega_lite_chart")), 3)
-        self.assertTrue(any("Awaiting review" in item.value for item in app.markdown))
-
-    def testIncidentDrillStartsTheSelectedStation(self, _, run):
-        app = self.clickhouse_app()
-        app.button(key="open_river_bulletin").click().run()
+        self.assertEqual([tab.label for tab in app.tabs], ["Bulletin", "Backtest", "Forecast"])
+        self.assertFalse(any("Draft" in b.label for b in app.button))
+        self.assertFalse(any("Water-saving plan" in h.value for h in app.header))
         run.assert_not_called()
-        app.button(key="incident_farm").click().run()
-        self.assertFalse(app.exception)
-        station, profile = run.call_args.args
-        self.assertEqual(station, "O001004003")
-        self.assertTrue(profile["incident"]["simulated"])
 
     def testMapSelectionChoosesStation(self, _, run):
         app = self.clickhouse_app()
         self.assertEqual(app.selectbox(key="map_river_search").value, "O001004003")
         app.selectbox(key="map_river_search").set_value("K040301001").run()
         app.button(key="open_river_bulletin").click().run()
-        self.assertIn(
-            "Station · Le Lignon au Chambon-sur-Lignon · K040301001",
-            [c.value for c in app.caption],
-        )
-        next(b for b in app.button if "Draft" in b.label).click().run()
         self.assertFalse(app.exception)
-        run.assert_called_once_with("K040301001", ANY)
+        self.assertTrue(any("K040301001" in c.value for c in app.caption))
         self.load.assert_called_with("K040301001")
         self.load.reset_mock()
         app.segmented_control(key="source").set_value("Benchmark").run()
         self.assertFalse(app.exception)
         self.load.assert_not_called()
         self.assertTrue(any("30 basin CAMELS-FR benchmark" in item.value for item in app.title))
+        run.assert_not_called()
 
     @patch.dict(os.environ, {"COPILOT_STATION_ID": ""})
     def testUnknownActiveStationAsksForMapPick(self, _, run):
@@ -223,34 +201,6 @@ class liveCopilotTest(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertTrue(any("Timestral run issued 2025-08-07" in item.value for item in app.tabs[1].caption))
         run.assert_not_called()
-
-    @patch.dict(os.environ, {"COPILOT_REVIEWER": "Alex", "COPILOT_REVIEWER_PASSCODE": "test-passcode"})
-    @patch("copilot.services.latest_draft", return_value=DRAFT)
-    @patch("copilot.services.save_output")
-    def testReviewerLoadsAndApprovesSavedWaterPlan(self, save, latest, decision, run):
-        self.enterContext(patch.dict(os.environ, {"MISTRAL_API_KEY": ""}))
-        app = self.clickhouse_app()
-        app.button(key="open_river_bulletin").click().run()
-        self.assertTrue(next(button for button in app.button if "Draft a water-saving" in button.label).disabled)
-        app.button(key="load_copilot_draft").click().run()
-        latest.assert_called_once_with("O001004003", "")
-        run.assert_not_called()
-        approve = next(button for button in app.button if button.label == "Approve plan")
-        name_key = f"review_{DRAFT['run_id']}_name"
-        passcode_key = f"review_{DRAFT['run_id']}_passcode"
-        app.text_input(key=name_key).set_value("Alex")
-        app.text_input(key=passcode_key).set_value("wrong")
-        approve.click().run()
-        save.assert_not_called()
-        self.assertTrue(any("designated reviewer" in error.value for error in app.error))
-        app.text_input(key=name_key).set_value("Alex")
-        app.text_input(key=passcode_key).set_value("test-passcode")
-        save.side_effect = lambda *args, **kwargs: setattr(decision, "return_value", {"status": "approved"})
-        next(button for button in app.button if button.label == "Approve plan").click().run()
-        self.assertFalse(app.exception)
-        self.assertTrue(any("Decision: Approved" in item.value for item in app.markdown))
-        self.assertFalse(any(button.label == "Approve plan" for button in app.button))
-        self.assertEqual(save.call_args.args[:5], (DRAFT["run_id"], "O001004003", "decision", "approved", "approved"))
 
 
 def test_incident_uses_first_upcoming_lower_bound_breach():
@@ -274,10 +224,12 @@ def test_replay_displays_the_saved_run_without_service_calls(mistral, clickhouse
     app.segmented_control(key="source").set_value("Replay").run()
     assert not app.exception
     assert any("timestral-28m issued 2026-12-04" in caption.value for caption in app.caption)
-    assert any("Orchestrator plan" in panel.label for panel in app.expander)
-    assert {metric.label for metric in app.metric} >= {"Run time", "Estimated cost"}
-    assert "Open Langfuse trace" in [link.label for link in app.get("link_button")]
+    assert len(app.tabs[0].get("vega_lite_chart")) >= 1
+    assert any("ClickHouse SQL" in panel.label for panel in app.expander)
+    assert not any("Orchestrator plan" in panel.label for panel in app.expander)
+    assert all("What to do" not in table.value.columns for table in app.table)
     assert not any(button.label == "Approve plan" for button in app.button)
     assert any("1.18 m³/s" in item.value for item in app.tabs[1].markdown)
+    assert any("71%" in item.value for item in app.tabs[1].markdown)
     clickhouse.assert_not_called()
     mistral.assert_not_called()

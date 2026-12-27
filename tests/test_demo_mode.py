@@ -63,6 +63,12 @@ def test_demo_mode_offers_benchmark_and_replay_only():
         station_box = app.selectbox(key="benchmark_station_select")
         station_box.set_value(station_box.options[1]).run()
         assert not app.exception
+        app.selectbox(key="benchmark_hydrograph_model").set_value("timestral_28m_adapted").run()
+        assert not app.exception
+        win_box = app.selectbox(key="benchmark_hydrograph_window")
+        assert len(win_box.options) > 1
+        win_box.set_value(win_box.options[1]).run()
+        assert not app.exception
 
         app.segmented_control(key="source").set_value("Replay").run()
         assert not app.exception
@@ -110,3 +116,26 @@ def test_benchmark_pydeck_map_builds_light_and_satellite():
         assert "benchmark_stations" in layer_ids
         station_layer = next(layer for layer in deck.layers if layer.id == "benchmark_stations")
         assert len(station_layer.data) == 30
+
+
+def test_backtest_hydrographs_cover_all_30_stations():
+    from views.benchmark import load_backtest_hydrographs
+
+    df = load_backtest_hydrographs()
+    assert df is not None
+    assert df["station_id"].nunique() == 30
+    expected_cols = {
+        "station_id",
+        "issued_at",
+        "target_date",
+        "observed",
+        "gr6j_cemaneige_p50",
+        "regional_lstm_p10",
+        "regional_lstm_p50",
+        "regional_lstm_p90",
+        "timestral_28m_adapted_p50",
+        "hybrid_gr6j_residual_p50",
+    }
+    assert expected_cols.issubset(df.columns)
+    assert df["regional_lstm_p50"].notna().all()
+    assert df["gr6j_cemaneige_p50"].notna().all()

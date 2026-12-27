@@ -214,12 +214,144 @@ def build_benchmark_map_deck(
     )
 
 
+HYDROGRAPH_MODELS = [
+    "regional_lstm",
+    "hybrid_gr6j_residual",
+    "timestral_28m_adapted",
+    "timestral_28m_zs",
+]
+
+
 @st.cache_data(show_spinner=False)
 def load_benchmark_data() -> tuple[dict[str, Any], pd.DataFrame, list[dict[str, Any]]]:
     summary = json.loads((BENCHMARK_DIR / "results" / "summary.json").read_text(encoding="utf-8"))
     per_station = pd.read_csv(BENCHMARK_DIR / "results" / "per_station.csv")
     stations = json.loads((BENCHMARK_DIR / "stations_30.json").read_text(encoding="utf-8"))
     return summary, per_station, stations
+
+
+@st.cache_data(show_spinner=False)
+def load_backtest_hydrographs() -> pd.DataFrame | None:
+    path = BENCHMARK_DIR / "results" / "backtest_hydrographs.csv.gz"
+    if not path.is_file():
+        return None
+    return pd.read_csv(path)
+
+
+def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None:
+    st_h = hydro_df[hydro_df["station_id"] == selected_id].copy()
+    if st_h.empty:
+        return
+    st.subheader("Backtest hydrograph (archived NWP)", anchor=False)
+    issue_dates = sorted(st_h["issued_at"].unique().tolist())
+    all_label = "All 2024 to 2025 windows"
+    window_options = [all_label] + issue_dates
+
+    if st.session_state.get("benchmark_hydrograph_window") not in window_options:
+        st.session_state["benchmark_hydrograph_window"] = all_label
+
+    col_model, col_window = st.columns(2)
+    chosen_model = (
+        col_model.selectbox(
+            "Forecast model",
+            options=HYDROGRAPH_MODELS,
+            format_func=MODEL_LABELS.__getitem__,
+            key="benchmark_hydrograph_model",
+        )
+        or HYDROGRAPH_MODELS[0]
+    )
+    chosen_window = (
+        col_window.selectbox(
+            "Forecast window",
+            options=window_options,
+            key="benchmark_hydrograph_window",
+        )
+        or all_label
+    )
+
+    view_df = st_h if chosen_window == all_label else st_h[st_h["issued_at"] == chosen_window].copy()
+    view_df = view_df.sort_values("target_date")
+
+    p10_col = f"{chosen_model}_p10"
+    p50_col = f"{chosen_model}_p50"
+    p90_col = f"{chosen_model}_p90"
+    model_name = MODEL_LABELS[chosen_model]
+    band_label = f"{model_name} p10 to p90"
+    obs_label = "Observed"
+    gr6j_label = MODEL_LABELS["gr6j_cemaneige"]
+
+    date_enc = alt.X(
+        "target_date:T",
+        title=None,
+        scale=alt.Scale(type="utc"),
+        axis=alt.Axis(format="%b %d" if chosen_window != all_label else "%b %Y", tickCount=6),
+    )
+    flow_title = "River flow (m³/s)"
+    domain = [obs_label, model_name, gr6j_label, band_label]
+    colors = ["#0E7490", MODEL_COLORS[model_name], "#94A3B8", "#38BDF8"]
+    color_enc = alt.Color(
+        "series:N",
+        scale=alt.Scale(domain=domain, range=colors),
+        legend=alt.Legend(title=None, orient="top", symbolOpacity=1),
+    )
+
+    band_values = [
+        {"target_date": str(r["target_date"]), "p10": float(r[p10_col]), "p90": float(r[p90_col]), "series": band_label}
+        for _, r in view_df.iterrows()
+    ]
+    band = (
+        alt.Chart(alt.Data(values=band_values))
+        .mark_area(opacity=0.25)
+        .encode(
+            x=date_enc,
+            y=alt.Y("p10:Q", title=flow_title, scale=alt.Scale(zero=False)),
+            y2="p90:Q",
+            color=color_enc,
+        )
+    )
+
+    line_rows: list[dict[str, Any]] = []
+    for _, r in view_df.iterrows():
+        td = str(r["target_date"])
+        if pd.notna(r["observed"]):
+            line_rows.append({"target_date": td, "flow": float(r["observed"]), "series": obs_label})
+        line_rows.append({"target_date": td, "flow": float(r[p50_col]), "series": model_name})
+        line_rows.append({"target_date": td, "flow": float(r["gr6j_cemaneige_p50"]), "series": gr6j_label})
+
+    lines = (
+        alt.Chart(alt.Data(values=line_rows))
+        .mark_line(strokeWidth=2.2)
+        .encode(
+            x=date_enc,
+            y=alt.Y("flow:Q", title=flow_title, scale=alt.Scale(zero=False)),
+            color=color_enc,
+            strokeDash=alt.StrokeDash(
+                "series:N",
+                scale=alt.Scale(
+                    domain=[obs_label, model_name, gr6j_label],
+                    range=[[1, 0], [6, 3], [2, 3]],
+                ),
+                legend=None,
+            ),
+            tooltip=[
+                alt.Tooltip("target_date:T", title="Date"),
+                alt.Tooltip("series:N", title="Series"),
+                alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+            ],
+        )
+    )
+    st.altair_chart((band + lines).properties(height=320), width="stretch")
+
+    valid = view_df.dropna(subset=["observed"])
+    if not valid.empty:
+        mae_model = float((valid[p50_col] - valid["observed"]).abs().mean())
+        mae_gr6j = float((valid["gr6j_cemaneige_p50"] - valid["observed"]).abs().mean())
+        cov = float(((valid["observed"] >= valid[p10_col]) & (valid["observed"] <= valid[p90_col])).mean())
+        window_note = "across all shown windows" if chosen_window == all_label else f"for 14 day run issued {chosen_window}"
+        st.caption(
+            f"{model_name} {window_note}: MAE **{mae_model:.2f} m³/s**, "
+            f"80% interval coverage **{cov:.0%}** · GR6J CemaNeige MAE **{mae_gr6j:.2f} m³/s**."
+        )
 
 
 def _head_to_head(df: pd.DataFrame, baseline: str) -> list[tuple[str, int, int]]:
@@ -538,6 +670,10 @@ def RenderBenchmark() -> None:
         a3.metric("Snow", f"{meta['snow_frac']:.0%}", border=True)
         a4.metric("Karst", f"{meta['karst_frac']:.0%}", border=True)
         a5.metric("BFI", f"{meta['bfi']:.2f}", border=True)
+
+        hydro_df = load_backtest_hydrographs()
+        if hydro_df is not None:
+            _render_station_hydrograph(selected_id, hydro_df)
 
         st_df = mode_df[mode_df["station_id"] == selected_id].copy()
         st_df["order"] = st_df["model"].map({m: i for i, m in enumerate(MODEL_ORDER)})

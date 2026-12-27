@@ -62,6 +62,50 @@ def _extract_obs_windows(df: pd.DataFrame, issue_dates: list[date], horizon: int
     return y
 
 
+def _export_backtest_hydrographs(
+    frames: dict[str, pd.DataFrame],
+    test_issues: list[date],
+    nwp_model_maps: dict[str, dict[str, dict[str, np.ndarray]]],
+    out_path: Path,
+    *,
+    start_date: date = date(2024, 6, 1),
+    horizon: int = 14,
+) -> int:
+    """Export wide gzipped daily NWP backtest hydrographs for all stations."""
+    keep_idx = [i for i, d in enumerate(test_issues) if d >= start_date]
+    rows: list[dict[str, Any]] = []
+    for sid in sorted(frames):
+        y_obs = _extract_obs_windows(frames[sid], test_issues, horizon)
+        for i in keep_idx:
+            issued = test_issues[i]
+            fut_idx = pd.date_range(pd.Timestamp(issued) + pd.Timedelta(days=1), periods=horizon, freq="D")
+            for h in range(horizon):
+                obs_val = y_obs[i, h]
+                row: dict[str, Any] = {
+                    "station_id": sid,
+                    "issued_at": issued.isoformat(),
+                    "target_date": fut_idx[h].date().isoformat(),
+                    "observed": round(float(obs_val), 3) if np.isfinite(obs_val) else np.nan,
+                    "gr6j_cemaneige_p50": round(float(nwp_model_maps["gr6j_cemaneige"][sid]["p50"][i, h]), 3),
+                    "gr6j_assimilated_p50": round(float(nwp_model_maps["gr6j_assimilated"][sid]["p50"][i, h]), 3),
+                }
+                for m in (
+                    "timestral_28m_zs",
+                    "timestral_28m_adapted",
+                    "regional_lstm",
+                    "hybrid_gr6j_residual",
+                ):
+                    pred = nwp_model_maps[m][sid]
+                    row[f"{m}_p10"] = round(float(pred["p10"][i, h]), 3)
+                    row[f"{m}_p50"] = round(float(pred["p50"][i, h]), 3)
+                    row[f"{m}_p90"] = round(float(pred["p90"][i, h]), 3)
+                rows.append(row)
+    out_df = pd.DataFrame(rows)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_df.to_csv(out_path, index=False, compression="gzip")
+    return len(out_df)
+
+
 def _build_dyn_frame(df: pd.DataFrame, meta: dict[str, Any], *, weather_mode: str) -> pd.DataFrame:
     raw = pd.DataFrame(index=df.index)
     if weather_mode == "nwp":
@@ -463,6 +507,16 @@ def main() -> None:
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).to_csv(RESULTS_DIR / "per_station.csv", index=False)
+    hydro_path = RESULTS_DIR / "backtest_hydrographs.csv.gz"
+    n_hydro = _export_backtest_hydrographs(
+        frames,
+        test_issues,
+        model_maps["nwp"],
+        hydro_path,
+        start_date=date(2024, 6, 1),
+        horizon=protocol.HORIZON,
+    )
+    print(f"Exported {n_hydro} backtest hydrograph rows to {hydro_path} ({hydro_path.stat().st_size / 1024:.1f} KB).")
 
     overall: dict[str, dict[str, Any]] = {}
     by_regime: dict[str, dict[str, dict[str, Any]]] = {}

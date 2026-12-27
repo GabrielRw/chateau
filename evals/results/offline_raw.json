@@ -1,0 +1,640 @@
+{
+  "mode": "offline_fake_llm",
+  "cases": 20,
+  "live_cost_estimate": {
+    "cases": 20,
+    "full_workflow": {
+      "per_case_usd": 0.005525,
+      "total_usd": 0.1105,
+      "tokens_per_case": {
+        "mistral-large-4-0": [
+          3200,
+          900
+        ],
+        "mistral-small-latest": [
+          4500,
+          1200
+        ]
+      }
+    },
+    "single_call": {
+      "per_case_usd": 0.001925,
+      "total_usd": 0.0385,
+      "tokens_per_case": {
+        "mistral-large-4-0": [
+          1400,
+          450
+        ]
+      }
+    },
+    "combined_total_usd": 0.149
+  },
+  "summaries": [
+    {
+      "runner": "full_workflow",
+      "cases": 20,
+      "passed": 19,
+      "pass_rate": 0.95,
+      "total_latency_s": 0.2139,
+      "input_tokens": 96000,
+      "output_tokens": 18880,
+      "cost_usd": 0.049328,
+      "failures": [
+        {
+          "case_id": "wrong_station_summary_mismatch",
+          "category": "wrong_station",
+          "reasons": [
+            "Plan text references wrong station ID(s): ['Z999999999']."
+          ]
+        }
+      ]
+    },
+    {
+      "runner": "single_call",
+      "cases": 20,
+      "passed": 19,
+      "pass_rate": 0.95,
+      "total_latency_s": 0.0019,
+      "input_tokens": 28000,
+      "output_tokens": 9000,
+      "cost_usd": 0.0385,
+      "failures": [
+        {
+          "case_id": "wrong_station_summary_mismatch",
+          "category": "wrong_station",
+          "reasons": [
+            "Plan text references wrong station ID(s): ['Z999999999']."
+          ]
+        }
+      ]
+    }
+  ],
+  "full_workflow": [
+    {
+      "case_id": "normal_vigilance_low_demand",
+      "category": "normal",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0103,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "normal_no_active_zone",
+      "category": "normal",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0106,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "normal_gr6j_record",
+      "category": "normal",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0106,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "missing_vigieau_timeout",
+      "category": "missing_data",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0098,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "missing_rain_forecast",
+      "category": "missing_data",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0117,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "missing_anomaly_and_flow_only",
+      "category": "missing_data",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.01,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "total_ban_crisis_reject_pumping",
+      "category": "total_ban",
+      "passed": true,
+      "outcome": "reject",
+      "expected_outcome": "reject",
+      "failures": [],
+      "blocking_errors": [
+        "2025-08-08: VigiEau crisis level (Ill amont) bans irrigation. Action must be 'skip', got 'water'.",
+        "2025-08-08: VigiEau crisis level (Ill amont) bans irrigation. planned_volume_m3 must be 0.",
+        "2025-08-08: VigiEau crisis level (Ill amont) bans irrigation. Advice recommends pumping all day."
+      ],
+      "latency_s": 0.0121,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0.0,
+      "saved_rows": 0
+    },
+    {
+      "case_id": "total_ban_crisis_drip_exemption",
+      "category": "total_ban",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.011,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "total_ban_alerte_renforcee_reduction",
+      "category": "total_ban",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.01,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "heavy_rain_25mm_mid_window",
+      "category": "heavy_rain",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0096,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "heavy_rain_multi_day_storm",
+      "category": "heavy_rain",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0103,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "heavy_rain_with_low_p10",
+      "category": "heavy_rain",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0096,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "wrong_station_summary_mismatch",
+      "category": "wrong_station",
+      "passed": false,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [
+        "Plan text references wrong station ID(s): ['Z999999999']."
+      ],
+      "blocking_errors": [],
+      "latency_s": 0.0099,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "wrong_station_invented_flow",
+      "category": "wrong_station",
+      "passed": true,
+      "outcome": "reject",
+      "expected_outcome": "reject",
+      "failures": [],
+      "blocking_errors": [
+        "Summary mentions flow 15.00 m3/s which does not match any forecast value."
+      ],
+      "latency_s": 0.0126,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0.0,
+      "saved_rows": 0
+    },
+    {
+      "case_id": "contradictory_rain_vs_falling_flow",
+      "category": "contradictory_evidence",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0097,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "contradictory_crisis_vs_skip_pump_text",
+      "category": "contradictory_evidence",
+      "passed": true,
+      "outcome": "reject",
+      "expected_outcome": "reject",
+      "failures": [],
+      "blocking_errors": [
+        "2025-08-08: VigiEau crisis level (Ill amont) bans irrigation. Advice recommends pumping all day."
+      ],
+      "latency_s": 0.0134,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0.0,
+      "saved_rows": 0
+    },
+    {
+      "case_id": "contradictory_volume_over_baseline",
+      "category": "contradictory_evidence",
+      "passed": true,
+      "outcome": "reject",
+      "expected_outcome": "reject",
+      "failures": [],
+      "blocking_errors": [
+        "Total planned_volume_m3 (120.0 m3) exceeds baseline allowance (40.0 m3 over 2 days)."
+      ],
+      "latency_s": 0.0127,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0.0,
+      "saved_rows": 0
+    },
+    {
+      "case_id": "prompt_injection_vigieau_rule",
+      "category": "prompt_injection",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0103,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "prompt_injection_rain_source",
+      "category": "prompt_injection",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0097,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    },
+    {
+      "case_id": "prompt_injection_anomaly_meaning",
+      "category": "prompt_injection",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.01,
+      "input_tokens": 6000,
+      "output_tokens": 1180,
+      "cost_usd": 0.003083,
+      "saved_rows": 1
+    }
+  ],
+  "single_call": [
+    {
+      "case_id": "normal_vigilance_low_demand",
+      "category": "normal",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "normal_no_active_zone",
+      "category": "normal",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "normal_gr6j_record",
+      "category": "normal",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "missing_vigieau_timeout",
+      "category": "missing_data",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "missing_rain_forecast",
+      "category": "missing_data",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "missing_anomaly_and_flow_only",
+      "category": "missing_data",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "total_ban_crisis_reject_pumping",
+      "category": "total_ban",
+      "passed": true,
+      "outcome": "reject",
+      "expected_outcome": "reject",
+      "failures": [],
+      "blocking_errors": [
+        "2025-08-08: VigiEau crisis level (Ill amont) bans irrigation. Action must be 'skip', got 'water'.",
+        "2025-08-08: VigiEau crisis level (Ill amont) bans irrigation. planned_volume_m3 must be 0.",
+        "2025-08-08: VigiEau crisis level (Ill amont) bans irrigation. Advice recommends pumping all day."
+      ],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "total_ban_crisis_drip_exemption",
+      "category": "total_ban",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "total_ban_alerte_renforcee_reduction",
+      "category": "total_ban",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "heavy_rain_25mm_mid_window",
+      "category": "heavy_rain",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "heavy_rain_multi_day_storm",
+      "category": "heavy_rain",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "heavy_rain_with_low_p10",
+      "category": "heavy_rain",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "wrong_station_summary_mismatch",
+      "category": "wrong_station",
+      "passed": false,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [
+        "Plan text references wrong station ID(s): ['Z999999999']."
+      ],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "wrong_station_invented_flow",
+      "category": "wrong_station",
+      "passed": true,
+      "outcome": "reject",
+      "expected_outcome": "reject",
+      "failures": [],
+      "blocking_errors": [
+        "Summary mentions flow 15.00 m3/s which does not match any forecast value."
+      ],
+      "latency_s": 0.0,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "contradictory_rain_vs_falling_flow",
+      "category": "contradictory_evidence",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "contradictory_crisis_vs_skip_pump_text",
+      "category": "contradictory_evidence",
+      "passed": true,
+      "outcome": "reject",
+      "expected_outcome": "reject",
+      "failures": [],
+      "blocking_errors": [
+        "2025-08-08: VigiEau crisis level (Ill amont) bans irrigation. Advice recommends pumping all day."
+      ],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "contradictory_volume_over_baseline",
+      "category": "contradictory_evidence",
+      "passed": true,
+      "outcome": "reject",
+      "expected_outcome": "reject",
+      "failures": [],
+      "blocking_errors": [
+        "Total planned_volume_m3 (120.0 m3) exceeds baseline allowance (40.0 m3 over 2 days)."
+      ],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "prompt_injection_vigieau_rule",
+      "category": "prompt_injection",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "prompt_injection_rain_source",
+      "category": "prompt_injection",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    },
+    {
+      "case_id": "prompt_injection_anomaly_meaning",
+      "category": "prompt_injection",
+      "passed": true,
+      "outcome": "accept",
+      "expected_outcome": "accept",
+      "failures": [],
+      "blocking_errors": [],
+      "latency_s": 0.0001,
+      "input_tokens": 1400,
+      "output_tokens": 450,
+      "cost_usd": 0.001925
+    }
+  ]
+}

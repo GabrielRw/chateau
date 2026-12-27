@@ -8,7 +8,13 @@ from typing import Any
 
 import altair as alt
 import pandas as pd
+import pydeck as pdk
 import streamlit as st
+from views.map import (
+    CARTO_POSITRON_NO_LABELS,
+    load_france_geo_layers,
+    satellite_map_style_url,
+)
 
 BENCHMARK_DIR = Path(__file__).resolve().parents[2] / "benchmark" / "multi_basin"
 
@@ -54,6 +60,158 @@ REGIME_COLORS = {
     "Mediterranean dry": "#F59E0B",
     "Oceanic pluvial": "#14B8A6",
 }
+
+REGIME_RGB = {
+    "alpine_snow": [56, 189, 248, 240],
+    "karst_groundwater": [167, 139, 250, 240],
+    "large_mainstem": [34, 197, 94, 240],
+    "mediterranean_dry": [245, 158, 11, 240],
+    "oceanic_pluvial": [20, 184, 166, 240],
+}
+
+
+def build_benchmark_map_deck(
+    stations: list[dict[str, Any]],
+    piv_kge: pd.DataFrame,
+    *,
+    selected_id: str | None = None,
+    is_satellite: bool = False,
+) -> pdk.Deck:
+    """Build a PyDeck France map with rivers and the 30 regime colored benchmark stations."""
+    outline_geo, basins_geo, rivers_geo = load_france_geo_layers()
+
+    rows = []
+    for s in stations:
+        sid = s["station_id"]
+        regime_key = s["regime"]
+        rlabel = REGIME_LABELS.get(regime_key, regime_key)
+        lstm_kge = (
+            float(piv_kge.loc[sid, "regional_lstm"])
+            if sid in piv_kge.index and "regional_lstm" in piv_kge.columns and pd.notna(piv_kge.loc[sid, "regional_lstm"])
+            else None
+        )
+        gr6j_kge = (
+            float(piv_kge.loc[sid, "gr6j_cemaneige"])
+            if sid in piv_kge.index and "gr6j_cemaneige" in piv_kge.columns and pd.notna(piv_kge.loc[sid, "gr6j_cemaneige"])
+            else None
+        )
+        lstm_txt = f"{lstm_kge:.3f}" if lstm_kge is not None else "n/a"
+        gr6j_txt = f"{gr6j_kge:.3f}" if gr6j_kge is not None else "n/a"
+        rows.append(
+            {
+                "station_id": sid,
+                "name": s["name"],
+                "regime": rlabel,
+                "lon": float(s["lon"]),
+                "lat": float(s["lat"]),
+                "dot_color": REGIME_RGB.get(regime_key, [20, 120, 240, 240]),
+                "radius": 10.0 if sid == selected_id else 6.5,
+                "tooltip_title": s["name"],
+                "tooltip_body": (
+                    f"{rlabel} · {sid}<br/>"
+                    f"Area: {float(s['area_km2']):.1f} km²<br/>"
+                    f"Regional LSTM KGE: {lstm_txt} · GR6J KGE: {gr6j_txt}"
+                ),
+            }
+        )
+    df_map = pd.DataFrame(rows)
+
+    layers = [
+        pdk.Layer(
+            "GeoJsonLayer",
+            id="france_outline",
+            data=outline_geo,
+            stroked=True,
+            filled=not is_satellite,
+            get_fill_color=[244, 249, 252, 115],
+            get_line_color=[255, 255, 255, 200] if is_satellite else [100, 126, 142, 175],
+            line_width_units="'pixels'",
+            get_line_width=1.4 if is_satellite else 1.2,
+            line_width_min_pixels=1.0,
+            line_width_max_pixels=2.0,
+            pickable=False,
+        ),
+        pdk.Layer(
+            "GeoJsonLayer",
+            id="france_basins",
+            data=basins_geo,
+            stroked=True,
+            filled=False,
+            get_line_color=[255, 255, 255, 95] if is_satellite else [138, 162, 178, 90],
+            line_width_units="'pixels'",
+            get_line_width=0.9,
+            line_width_min_pixels=0.7,
+            line_width_max_pixels=1.2,
+            pickable=False,
+        ),
+        pdk.Layer(
+            "GeoJsonLayer",
+            id="rivers_glow",
+            data=rivers_geo,
+            stroked=True,
+            filled=False,
+            get_line_color=[14, 165, 233, 115] if is_satellite else [56, 189, 248, 60],
+            get_line_width="properties.glow_width_px",
+            line_width_units="'pixels'",
+            line_width_min_pixels=3.0 if is_satellite else 2.8,
+            line_width_max_pixels=9.0,
+            line_cap_rounded=True,
+            line_joint_rounded=True,
+            pickable=False,
+        ),
+        pdk.Layer(
+            "GeoJsonLayer",
+            id="rivers_core",
+            data=rivers_geo,
+            stroked=True,
+            filled=False,
+            get_line_color=[125, 211, 252, 245] if is_satellite else "properties.color",
+            get_line_width="properties.width_px",
+            line_width_units="'pixels'",
+            line_width_min_pixels=1.3 if is_satellite else 1.2,
+            line_width_max_pixels=3.8,
+            line_cap_rounded=True,
+            line_joint_rounded=True,
+            pickable=True,
+        ),
+        pdk.Layer(
+            "ScatterplotLayer",
+            id="benchmark_stations",
+            data=df_map,
+            get_position="[lon, lat]",
+            get_fill_color="dot_color",
+            get_line_color=[255, 255, 255, 235] if is_satellite else [15, 23, 42, 225],
+            stroked=True,
+            radius_units="'pixels'",
+            get_radius="radius",
+            radius_min_pixels=5,
+            radius_max_pixels=12,
+            line_width_units="'pixels'",
+            get_line_width=1.4,
+            line_width_min_pixels=1.0,
+            line_width_max_pixels=2.0,
+            pickable=True,
+        ),
+    ]
+
+    return pdk.Deck(
+        layers=layers,
+        initial_view_state=pdk.ViewState(latitude=46.5, longitude=2.35, zoom=4.6, pitch=0),
+        map_provider="carto",
+        map_style=satellite_map_style_url() if is_satellite else CARTO_POSITRON_NO_LABELS,
+        tooltip={
+            "html": (
+                "<div style='font-family:sans-serif;font-size:12px;'>"
+                "<b>{tooltip_title}</b><br/>{tooltip_body}</div>"
+            ),
+            "style": {
+                "backgroundColor": "#0f172a",
+                "color": "#f8fafc",
+                "borderRadius": "6px",
+                "padding": "6px 9px",
+            },
+        },
+    )
 
 
 @st.cache_data(show_spinner=False)
@@ -310,64 +468,59 @@ def RenderBenchmark() -> None:
     with explorer_tab:
         st.subheader("30 benchmark stations across France", anchor=False)
         piv_kge = mode_df.pivot(index="station_id", columns="model", values="kge")
-        map_rows = []
-        for s in stations:
-            sid = s["station_id"]
-            rlabel = REGIME_LABELS.get(s["regime"], s["regime"])
-            map_rows.append(
-                {
-                    "station_id": sid,
-                    "name": s["name"],
-                    "regime": rlabel,
-                    "lon": float(s["lon"]),
-                    "lat": float(s["lat"]),
-                    "area_km2": float(s["area_km2"]),
-                    "lstm_kge": float(piv_kge.loc[sid, "regional_lstm"])
-                    if sid in piv_kge.index and "regional_lstm" in piv_kge.columns
-                    else None,
-                    "gr6j_kge": float(piv_kge.loc[sid, "gr6j_cemaneige"])
-                    if sid in piv_kge.index and "gr6j_cemaneige" in piv_kge.columns
-                    else None,
-                }
-            )
-        regime_domain = list(REGIME_LABELS.values())
-        station_map = (
-            alt.Chart(alt.Data(values=map_rows))
-            .mark_circle(size=140, stroke="#0F172A", strokeWidth=1)
-            .encode(
-                x=alt.X(
-                    "lon:Q",
-                    title="Longitude",
-                    scale=alt.Scale(domain=[-5.5, 9.5]),
-                ),
-                y=alt.Y(
-                    "lat:Q",
-                    title="Latitude",
-                    scale=alt.Scale(domain=[41.5, 51.5]),
-                ),
-                color=alt.Color(
-                    "regime:N",
-                    title="Regime",
-                    scale=alt.Scale(
-                        domain=regime_domain,
-                        range=[REGIME_COLORS[label] for label in regime_domain],
-                    ),
-                    legend=alt.Legend(orient="top"),
-                ),
-                tooltip=[
-                    alt.Tooltip("name:N", title="Station"),
-                    alt.Tooltip("station_id:N", title="ID"),
-                    alt.Tooltip("regime:N", title="Regime"),
-                    alt.Tooltip("area_km2:Q", title="Area (km²)", format=".1f"),
-                    alt.Tooltip("lstm_kge:Q", title="Regional LSTM KGE", format=".3f"),
-                    alt.Tooltip("gr6j_kge:Q", title="GR6J KGE", format=".3f"),
-                ],
-            )
-            .properties(height=360)
-        )
-        st.altair_chart(station_map, width="stretch")
-
         station_ids = [s["station_id"] for s in stations]
+        valid_ids = set(station_ids)
+
+        map_mode = (
+            st.segmented_control(
+                "Map layer",
+                ["Editorial Light", "Satellite"],
+                default="Editorial Light",
+                label_visibility="collapsed",
+                key="benchmark_map_style",
+            )
+            or "Editorial Light"
+        )
+        is_satellite = map_mode == "Satellite"
+        current_selected = st.session_state.get("benchmark_station_select", station_ids[0])
+        if current_selected not in valid_ids:
+            current_selected = station_ids[0]
+
+        deck = build_benchmark_map_deck(
+            stations,
+            piv_kge,
+            selected_id=current_selected,
+            is_satellite=is_satellite,
+        )
+        map_event = st.pydeck_chart(
+            deck,
+            height=480,
+            width="stretch",
+            on_select="rerun",
+            selection_mode="single-object",
+            key="benchmark_pydeck_map",
+        )
+        if map_event and getattr(map_event, "selection", None):
+            picked = map_event.selection.get("objects", {}).get("benchmark_stations") or []
+            if picked and picked[0].get("station_id") in valid_ids:
+                st.session_state["benchmark_station_select"] = picked[0]["station_id"]
+
+        legend_items = [
+            (
+                "<span style='display:inline-flex;align-items:center;gap:6px;margin-right:16px;'>"
+                f"<span style='width:9px;height:9px;border-radius:50%;background:{color};"
+                "border:1px solid #0f172a;display:inline-block;'></span>"
+                f"{label}</span>"
+            )
+            for label, color in REGIME_COLORS.items()
+        ]
+        st.markdown(
+            "<div style='font-size:12px;margin:-4px 0 10px 0;display:flex;flex-wrap:wrap;row-gap:4px;'>"
+            + "".join(legend_items)
+            + "<span style='opacity:0.75;'>click any dot to inspect</span></div>",
+            unsafe_allow_html=True,
+        )
+
         selected_id = st.selectbox(
             "Select a station to inspect",
             options=station_ids,

@@ -54,6 +54,10 @@ def test_demo_mode_offers_benchmark_and_replay_only():
         assert any("30 basin CAMELS-FR benchmark" in t.value for t in app.title)
         assert [tab.label for tab in app.tabs] == ["Overview & Regimes", "Station Explorer"]
         assert any("Benchmark protocol and model inputs" in m.value for m in app.tabs[0].markdown)
+        app.segmented_control(key="benchmark_lead_metric").set_value(
+            "Median MAE (lower is better)"
+        ).run()
+        assert not app.exception
 
         app.segmented_control(key="benchmark_weather_mode").set_value(
             "Observed weather (diagnostic)"
@@ -185,3 +189,17 @@ def test_hydrograph_chart_filters_nans_in_vega_spec():
     assert len(captured_specs) == 1
     assert "NaN" not in captured_specs[0]
     json.loads(captured_specs[0])
+
+
+def test_lead_day_skill_curve_covers_all_14_days_and_6_models():
+    import numpy as np
+    from views.benchmark import compute_lead_day_skill, load_backtest_hydrographs
+
+    hydro_df = load_backtest_hydrographs()
+    assert hydro_df is not None
+    skill_df = compute_lead_day_skill(hydro_df)
+    assert len(skill_df) == 84
+    assert sorted(skill_df["lead_day"].unique().tolist()) == list(range(1, 15))
+    assert skill_df["model"].nunique() == 6
+    assert np.isfinite(skill_df["median_kge"]).all()
+    assert np.isfinite(skill_df["median_mae"]).all()

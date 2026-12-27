@@ -87,7 +87,10 @@ if source == "Replay":
     st.caption(f"Offline replay · {replay['model']} issued {replay['issued_at']}")
     bulletin, backtest = st.tabs(["Bulletin", "Backtest"])
     with bulletin:
-        st.info("Captured ClickHouse and Timestral forecast run (forecast and backtest only).")
+        st.info(
+            "Original Mistral Hackathon capture (ClickHouse SQL + zero shot Timestral 28M, "
+            "forecast and backtest only). Open Benchmark for the 30 basin CAMELS-FR evaluation."
+        )
         RenderForecast(
             replay["observed"],
             replay["forecast"],

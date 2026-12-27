@@ -1,4 +1,4 @@
-"""Offline public demo entrypoint offering Sample and Replay modes only."""
+"""Offline public demo entrypoint offering Benchmark and Replay modes only."""
 
 import os
 import runpy

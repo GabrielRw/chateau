@@ -115,7 +115,7 @@ def RenderForecast(
 
 def RenderForecastEvidence(data: dict, sql: str) -> None:
     with st.expander("ClickHouse SQL and Timestral output"):
-        st.code(sql, language="sql")
+        st.code(sql, language="sql", wrap_lines=True)
         st.caption("The forecast-server token is a bound parameter.")
         if data.get("anomaly_model"):
             st.caption(
@@ -131,7 +131,11 @@ def RenderForecastEvidence(data: dict, sql: str) -> None:
 
 
 def RenderBacktest(
-    backtest: list[flowRow], period: str = "a fictional period", *, metrics: dict | None = None
+    backtest: list[flowRow],
+    period: str = "a fictional period",
+    *,
+    metrics: dict | None = None,
+    note: str | None = None,
 ) -> None:
     st.header("How closely did the forecast match observed flow?", anchor=False)
     if not backtest:
@@ -140,6 +144,8 @@ def RenderBacktest(
     st.caption(
         f"Backtest for {period}. The shaded area shows the p10–p90 prediction interval."
     )
+    if note:
+        st.caption(note)
     RenderFlowChart(
         backtest,
         backtest,

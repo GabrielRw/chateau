@@ -1,4 +1,4 @@
-"""Tests for the public offline demo mode (Sample and Replay only, no keys or DB)."""
+"""Tests for the public offline demo mode (Benchmark and Replay only, no keys or DB)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 
-def test_demo_mode_offers_sample_and_replay_only():
+def test_demo_mode_offers_benchmark_and_replay_only():
     clean_env = {
         "CHATEAU_DEMO_MODE": "1",
         "MISTRAL_API_KEY": "",
@@ -31,18 +31,30 @@ def test_demo_mode_offers_sample_and_replay_only():
         app = AppTest.from_file(str(APP_DIR / "app.py"), default_timeout=10).run()
         assert not app.exception
         source_ctrl = app.segmented_control(key="source")
-        assert source_ctrl.options == ["Sample", "Replay"]
+        assert source_ctrl.options == ["Benchmark", "Replay"]
+        assert source_ctrl.value == "Benchmark"
+        assert "Sample" not in source_ctrl.options
         assert "ClickHouse" not in source_ctrl.options
         assert any("Public demo mode" in c.value for c in app.caption)
-        assert any("same fictional series under every station name" in c.value for c in app.caption)
+        assert any("30 basin CAMELS-FR benchmark" in t.value for t in app.title)
+        assert [tab.label for tab in app.tabs] == ["Overview & Regimes", "Station Explorer"]
 
-        app.button(key="open_river_bulletin").click().run()
+        # Toggle weather mode to observed diagnostic and pick a station.
+        app.segmented_control(key="benchmark_weather_mode").set_value(
+            "Observed weather (diagnostic)"
+        ).run()
         assert not app.exception
-        assert any("same fictional series" in c.value.lower() for c in app.caption)
+        station_box = app.selectbox(key="benchmark_station_select")
+        station_box.set_value(station_box.options[1]).run()
+        assert not app.exception
 
+        # Switch to Replay and confirm simplified collapsed expanders + backtest note.
         app.segmented_control(key="source").set_value("Replay").run()
         assert not app.exception
         assert any("Flow only, no rain included." in item.value for item in app.info)
+        assert any(
+            "Single run Timestral backtest" in c.value for c in app.tabs[1].caption
+        )
         ch_mock.assert_not_called()
         mistral_mock.assert_not_called()
 
@@ -55,6 +67,7 @@ def test_demo_entrypoint_runs_without_env():
     ):
         app = AppTest.from_file(str(APP_DIR / "demo_app.py"), default_timeout=10).run()
         assert not app.exception
-        assert app.segmented_control(key="source").options == ["Sample", "Replay"]
+        assert app.segmented_control(key="source").options == ["Benchmark", "Replay"]
+        assert app.segmented_control(key="source").value == "Benchmark"
         ch_mock.assert_not_called()
         mistral_mock.assert_not_called()

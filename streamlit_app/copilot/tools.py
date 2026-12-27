@@ -8,6 +8,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 from jsonschema import validate
 
 from copilot.ports import ToolError, parse_arguments
+from copilot.records import infer_rain_included
 from copilot.services import query
 
 TIMEOUT_SECONDS = 15
@@ -28,18 +29,29 @@ def latest_run(table: str) -> str:
 def get_forecast(station_id: str) -> dict[str, Any]:
     rows = query(
         "SELECT toString(issued_at) AS issued_at, toString(target_date) AS date, "
-        "round(p10, 2) AS p10, round(p50, 2) AS p50, round(p90, 2) AS p90, model "
+        "round(p10, 2) AS p10, round(p50, 2) AS p50, round(p90, 2) AS p90, model, "
+        "toString((SELECT maxOrNull(date) FROM observations FINAL "
+        "WHERE station_id = {station_id:String} AND flow_m3s IS NOT NULL "
+        "AND date <= forecasts.issued_at)) AS last_observation_date "
         f"FROM forecasts WHERE {latest_run('forecasts')} "
         "ORDER BY target_date LIMIT 14",
         {"station_id": station_id},
     )
     if not rows:
         raise ToolError("No Timestral forecast is stored for this station.")
+    raw_last_obs = rows[0].get("last_observation_date")
+    last_observation_date = (
+        str(raw_last_obs).strip()
+        if raw_last_obs and str(raw_last_obs).strip() not in ("None", "\\N", "1970-01-01")
+        else "unknown"
+    )
     return {
         "issued_at": rows[0]["issued_at"],
         "horizon_days": len(rows),
         "model": rows[0]["model"],
         "unit": "m3/s",
+        "last_observation_date": last_observation_date,
+        "rain_included": infer_rain_included(rows[0]["model"]),
         "steps": [
             {key: row[key] for key in ("date", "p10", "p50", "p90")} for row in rows
         ],

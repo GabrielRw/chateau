@@ -59,6 +59,15 @@ class ForecastRecord:
         return [day.to_chart_row() for day in self.days]
 
 
+def infer_rain_included(model: str) -> bool | Unknown:
+    lowered = str(model or "").strip().lower()
+    if "+meteo" in lowered or "-nwp" in lowered:
+        return True
+    if lowered.startswith("timestral"):
+        return False
+    return "unknown"
+
+
 def forecast_record_from_payload(
     station_id: str, payload: dict[str, Any]
 ) -> ForecastRecord:

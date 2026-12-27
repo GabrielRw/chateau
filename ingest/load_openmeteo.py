@@ -55,19 +55,36 @@ def load(ch, stations: list[dict]) -> int:
     return len(rows)
 
 
+def refresh_recent(ch, stations: list[dict], *, past_days: int = 7, forecast_days: int = 16) -> int:
+    """Refresh recent observed weather and the latest forecast without redownloading the archive."""
+    today = date.today()
+    fc = frames(stations, FORECAST, {"past_days": past_days, "forecast_days": forecast_days}, "forecast")
+    recent_obs = fc[fc["date"] < today].assign(kind="observed")
+    future_fc = fc[fc["date"] >= today]
+    rows = pd.concat([recent_obs, future_fc], ignore_index=True)
+    ch.insert_df("weather", rows)
+    return len(rows)
+
+
 def main() -> None:
     stations = station_args(__doc__)
     ch = client()
-    if len(stations) > 1:  # resume: skip stations whose archive is already loaded
+    done: set[str] = set()
+    if len(stations) > 1:
         done = {r[0] for r in ch.query(
             "SELECT station_id FROM weather WHERE kind = 'observed' GROUP BY station_id "
             "HAVING min(date) <= '2022-01-01'").result_rows}
-        stations = [s for s in stations if s["station_id"] not in done]
-        print(f"{len(done)} stations already loaded, {len(stations)} to go")
+    new_stations = [s for s in stations if s["station_id"] not in done]
+    existing_stations = [s for s in stations if s["station_id"] in done]
+    print(f"{len(existing_stations)} stations already loaded (refreshing recent forecast), "
+          f"{len(new_stations)} new stations")
     total, chunk = 0, 50  # insert every 50 stations so a failure keeps earlier work
-    for i in range(0, len(stations), chunk):
-        total += load(ch, stations[i:i + chunk])
-        print(f"  {min(i + chunk, len(stations))}/{len(stations)} stations, {total:,} rows")
+    for i in range(0, len(new_stations), chunk):
+        total += load(ch, new_stations[i:i + chunk])
+        print(f"  new {min(i + chunk, len(new_stations))}/{len(new_stations)} stations, {total:,} rows")
+    for i in range(0, len(existing_stations), chunk):
+        total += refresh_recent(ch, existing_stations[i:i + chunk])
+        print(f"  refresh {min(i + chunk, len(existing_stations))}/{len(existing_stations)} stations, {total:,} rows")
 
 
 if __name__ == "__main__":

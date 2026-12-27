@@ -228,11 +228,42 @@ def test_tools_get_forecast_fills_last_observation_and_rain_status():
 
 
 def test_ui_shows_flow_only_notice_when_weather_missing():
+    import json
+    import os
     from pathlib import Path
+    from unittest.mock import patch
     from streamlit.testing.v1 import AppTest
 
     app_dir = Path(__file__).resolve().parents[1] / "streamlit_app"
-    app = AppTest.from_file(str(app_dir / "app.py"), default_timeout=10).run()
-    app.segmented_control(key="source").set_value("Replay").run()
-    assert not app.exception
-    assert any("Flow only, no rain included." in item.value for item in app.info)
+    sample = json.loads((app_dir / "data" / "samples" / "river.json").read_text(encoding="utf-8"))
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "MISTRAL_API_KEY": "",
+                "CLICKHOUSE_HOST": "test",
+                "CLICKHOUSE_PASSWORD": "test",
+                "COPILOT_STATION_ID": "O001004003",
+            },
+        ),
+        patch("live.configured", return_value=True),
+        patch("live.forecast_stations", return_value=[{"station_id": "O001004003"}]),
+        patch(
+            "live.load",
+            return_value={
+                "observed": sample["observed"],
+                "forecast": sample["forecast"],
+                "backtest": sample["backtest"],
+                "anomaly_score": -0.5,
+                "model": "timestral-28m",
+                "issued_at": "2025-08-07",
+            },
+        ),
+        patch("live.benchmarks_available", return_value=False),
+        patch("live.last_observed", return_value=None),
+    ):
+        app = AppTest.from_file(str(app_dir / "app.py"), default_timeout=10).run()
+        app.segmented_control(key="source").set_value("ClickHouse").run()
+        app.button(key="open_river_bulletin").click().run()
+        assert not app.exception
+        assert any("Flow only, no rain included." in item.value for item in app.info)

@@ -28,7 +28,7 @@ def test_app_py_has_no_recommendation_or_mistral_imports():
     assert not bad, f"Unexpected imports in app.py: {bad}"
 
 
-def test_demo_mode_offers_benchmark_and_replay_only():
+def test_demo_mode_shows_benchmark_only_without_sidebar():
     clean_env = {
         "CHATEAU_DEMO_MODE": "1",
         "MISTRAL_API_KEY": "",
@@ -44,13 +44,9 @@ def test_demo_mode_offers_benchmark_and_replay_only():
     ):
         app = AppTest.from_file(str(APP_DIR / "app.py"), default_timeout=10).run()
         assert not app.exception
-        source_ctrl = app.segmented_control(key="source")
-        assert source_ctrl.options == ["Benchmark", "Replay"]
-        assert source_ctrl.value == "Benchmark"
-        assert "Sample" not in source_ctrl.options
-        assert "ClickHouse" not in source_ctrl.options
+        assert not any(ctrl.key == "source" for ctrl in app.segmented_control)
         assert not list(app.toggle)
-        assert any("Public demo mode" in c.value for c in app.caption)
+        assert not list(app.sidebar.segmented_control)
         assert any("30 basin CAMELS-FR benchmark" in t.value for t in app.title)
         assert [tab.label for tab in app.tabs] == ["Overview & Regimes", "Station Explorer"]
         assert any("Benchmark protocol and model inputs" in m.value for m in app.tabs[0].markdown)
@@ -78,17 +74,6 @@ def test_demo_mode_offers_benchmark_and_replay_only():
         assert len(win_box.options) > 1
         win_box.set_value(win_box.options[1]).run()
         assert not app.exception
-
-        app.segmented_control(key="source").set_value("Replay").run()
-        assert not app.exception
-        assert not list(app.toggle)
-        assert any("Flow only, no rain included." in item.value for item in app.info)
-        assert any(
-            "Single run Timestral backtest" in c.value for c in app.tabs[1].caption
-        )
-        assert all("What to do" not in table.value.columns for table in app.table)
-        assert not any("Orchestrator plan" in panel.label for panel in app.expander)
-        assert not any("Water-saving plan" in h.value for h in app.header)
         ch_mock.assert_not_called()
         mistral_mock.assert_not_called()
 
@@ -101,9 +86,10 @@ def test_demo_entrypoint_runs_without_env():
     ):
         app = AppTest.from_file(str(APP_DIR / "demo_app.py"), default_timeout=10).run()
         assert not app.exception
-        assert app.segmented_control(key="source").options == ["Benchmark", "Replay"]
-        assert app.segmented_control(key="source").value == "Benchmark"
+        assert not any(ctrl.key == "source" for ctrl in app.segmented_control)
         assert not list(app.toggle)
+        assert not list(app.sidebar.segmented_control)
+        assert any("30 basin CAMELS-FR benchmark" in t.value for t in app.title)
         ch_mock.assert_not_called()
         mistral_mock.assert_not_called()
 

@@ -1,4 +1,4 @@
-"""Offline public demo entrypoint offering Benchmark and Replay modes only."""
+"""Offline public demo entrypoint showing the 30 basin CAMELS-FR benchmark (no sidebar, keys, or database access)."""
 
 import os
 import runpy

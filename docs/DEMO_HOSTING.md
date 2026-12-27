@@ -1,12 +1,12 @@
 # Public Offline Demo Hosting Guide
 
-The public demo entrypoint [streamlit_app/demo_app.py](../streamlit_app/demo_app.py) forces `CHATEAU_DEMO_MODE=1` and serves **Benchmark** and **Replay** only. Recommendation views and Mistral API connections are currently disabled in the UI (forecast and benchmark only). It requires no `.env` file, no Mistral API key, no ClickHouse credentials, and no Langfuse keys.
+The public demo entrypoint [streamlit_app/demo_app.py](../streamlit_app/demo_app.py) forces `CHATEAU_DEMO_MODE=1` and serves the full width **30 basin `CAMELS-FR` benchmark** with no sidebar, no `.env` file, no Mistral API key, no ClickHouse credentials, and no Langfuse keys.
 
 ## What visitors see
 
-* **Benchmark** (default landing view): interactive 30 basin `CAMELS-FR` results loaded from committed files in `benchmark/multi_basin/`, comparing open loop GR6J, assimilated GR6J, zero shot and adapted `Timestral-28M`, regional probabilistic LSTM, and hybrid GR6J residual on archived OpenMeteo NWP forecasts and observed weather diagnostics.
-* **Replay**: shows the captured historical ClickHouse and Timestral forecast and backtest from local file `streamlit_app/data/samples/replay.json` with a `"Flow only, no rain included."` notice and wrapped SQL blocks. No recommendation plans or Mistral API calls appear in the UI.
-* **No Sample or ClickHouse option**: fictional Sample mode has been removed completely, and live database mode is hidden in demo mode.
+* **Overview & Regimes**: overall 6 model comparison table, per regime median KGE chart and table, Day 1 to Day 14 forecast skill degradation chart, head to head win counts vs open loop and assimilated GR6J, methodological caveats, and the benchmark protocol summary.
+* **Station Explorer**: interactive PyDeck France map with river outlines and 30 regime colored clickable stations, catchment attributes, interactive backtest hydrographs with curve checkboxes and lead day filters, and per station metrics.
+* **No sidebar, Sample, Replay, or ClickHouse option**: visitors land directly on the real 30 basin benchmark.
 
 ## Local clean clone launch
 

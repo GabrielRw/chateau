@@ -338,12 +338,10 @@ def test_core_modules_do_not_import_forbidden_dependencies():
 
 
 def test_app_shows_forecasts_without_recommendations():
-    replay_app = AppTest.from_file(str(APP_DIR / "app.py"), default_timeout=10).run()
-    replay_app.segmented_control(key="source").set_value("Replay").run()
-    assert not replay_app.exception
-    assert len(replay_app.tabs[0].get("vega_lite_chart")) >= 1
-    assert not any("Orchestrator plan" in panel.label for panel in replay_app.expander)
-    assert all("What to do" not in table.value.columns for table in replay_app.table)
+    bench_app = AppTest.from_file(str(APP_DIR / "app.py"), default_timeout=10).run()
+    assert not bench_app.exception
+    assert bench_app.segmented_control(key="source").value == "Benchmark"
+    assert not any("Draft" in b.label for b in bench_app.button)
 
     sample = json.loads((APP_DIR / "data" / "samples" / "river.json").read_text(encoding="utf-8"))
     with (

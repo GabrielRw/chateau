@@ -1,5 +1,4 @@
 import base64
-import json
 import os
 from pathlib import Path
 
@@ -16,30 +15,19 @@ from views.outlook import RenderCustomForecast
 APP_DIR = Path(__file__).parent
 LOGO_PATH = APP_DIR / "static" / "chateau-logo.png"
 
-st.set_page_config(
-    page_title="Chat'eau · River forecasting",
-    page_icon=str(LOGO_PATH) if LOGO_PATH.is_file() else None,
-    layout="wide",
-)
-
 demo_mode = os.environ.get("CHATEAU_DEMO_MODE", "").strip().lower() in (
     "1",
     "true",
     "yes",
     "on",
 )
-source_options = ["Benchmark", "Replay"] if demo_mode else ["Benchmark", "Replay", "ClickHouse"]
 
-with st.sidebar:
-    source = st.segmented_control(
-        "Data source",
-        source_options,
-        default="Benchmark",
-        required=True,
-        key="source",
-    )
-    if demo_mode:
-        st.caption("Public demo mode · Benchmark and Replay only (no API keys or database access).")
+st.set_page_config(
+    page_title="Chat'eau · River forecasting",
+    page_icon=str(LOGO_PATH) if LOGO_PATH.is_file() else None,
+    layout="wide",
+    initial_sidebar_state="collapsed" if demo_mode else "auto",
+)
 
 
 @st.cache_data(show_spinner=False)
@@ -69,48 +57,24 @@ def _render_brand_header() -> None:
     )
 
 
+if demo_mode:
+    _render_brand_header()
+    RenderBenchmark()
+    st.stop()
+
+with st.sidebar:
+    source = st.segmented_control(
+        "Data source",
+        ["Benchmark", "ClickHouse"],
+        default="Benchmark",
+        required=True,
+        key="source",
+    )
+
 _render_brand_header()
 
 if source == "Benchmark":
     RenderBenchmark()
-    st.stop()
-
-data_dir = APP_DIR / "data" / "samples"
-
-if source == "Replay":
-    try:
-        replay = json.loads((data_dir / "replay.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        st.error("The captured demo run could not be loaded.")
-        st.stop()
-    st.title(replay["station_name"], anchor=False)
-    st.caption(f"Offline replay · {replay['model']} issued {replay['issued_at']}")
-    bulletin, backtest = st.tabs(["Bulletin", "Backtest"])
-    with bulletin:
-        st.info(
-            "Original Mistral Hackathon capture (ClickHouse SQL + zero shot Timestral 28M, "
-            "forecast and backtest only). Open Benchmark for the 30 basin CAMELS-FR evaluation."
-        )
-        RenderForecast(
-            replay["observed"],
-            replay["forecast"],
-            None,
-            replay["anomaly_score"],
-            live=True,
-            rain_included=infer_rain_included(replay.get("model", "")),
-        )
-        RenderForecastEvidence(replay, replay["forecast_sql"])
-    with backtest:
-        RenderBacktest(
-            replay["backtest"],
-            f"the Timestral run issued {replay['backtest_issued_at']}",
-            metrics=replay["backtest_metrics"],
-            note=(
-                "Single run Timestral backtest (flow only, no rain included). "
-                "Open the Benchmark view for the 30 basin comparison against GR6J "
-                "using archived NWP forecasts."
-            ),
-        )
     st.stop()
 
 catalog = load_france_stations()

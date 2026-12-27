@@ -77,24 +77,16 @@ class streamlitDemoTest(unittest.TestCase):
             self.assertLessEqual(row["p10"], row["estimate"])
             self.assertLessEqual(row["estimate"], row["p90"])
 
-    def testBenchmarkDefaultThenReplay(self):
+    def testBenchmarkDefaultOptions(self):
         app = AppTest.from_file(str(app_dir / "app.py"), default_timeout=10).run()
         self.assertFalse(app.exception)
         self.assertEqual(app.segmented_control(key="source").value, "Benchmark")
         self.assertEqual(
             app.segmented_control(key="source").options,
-            ["Benchmark", "Replay", "ClickHouse"],
+            ["Benchmark", "ClickHouse"],
         )
         self.assertTrue(any("30 basin CAMELS-FR benchmark" in t.value for t in app.title))
         self.assertEqual([tab.label for tab in app.tabs], ["Overview & Regimes", "Station Explorer"])
-
-        app.segmented_control(key="source").set_value("Replay").run()
-        self.assertFalse(app.exception)
-        self.assertEqual([tab.label for tab in app.tabs], ["Bulletin", "Backtest"])
-        self.assertIn("14-day", app.header[0].value)
-        metrics = app.tabs[1].markdown
-        self.assertIn("1.18 m³/s", metrics[0].value)
-        self.assertIn("71%", metrics[1].value)
 
 
 class backtestHelpersTest(unittest.TestCase):
@@ -215,21 +207,3 @@ def test_incident_uses_first_upcoming_lower_bound_breach():
     as_of = date(2026, 12, 5)
     assert low_flow(rows, 0.75, as_of) == {"date": "2026-12-06", "p10": 0.7, "q20": 0.75}
     assert low_flow(rows, 0.6, as_of) is None
-
-
-@patch("copilot.services.clickhouse")
-@patch("copilot.services.mistral")
-def test_replay_displays_the_saved_run_without_service_calls(mistral, clickhouse):
-    app = AppTest.from_file(str(app_dir / "app.py"), default_timeout=10).run()
-    app.segmented_control(key="source").set_value("Replay").run()
-    assert not app.exception
-    assert any("timestral-28m issued 2026-12-04" in caption.value for caption in app.caption)
-    assert len(app.tabs[0].get("vega_lite_chart")) >= 1
-    assert any("ClickHouse SQL" in panel.label for panel in app.expander)
-    assert not any("Orchestrator plan" in panel.label for panel in app.expander)
-    assert all("What to do" not in table.value.columns for table in app.table)
-    assert not any(button.label == "Approve plan" for button in app.button)
-    assert any("1.18 m³/s" in item.value for item in app.tabs[1].markdown)
-    assert any("71%" in item.value for item in app.tabs[1].markdown)
-    clickhouse.assert_not_called()
-    mistral.assert_not_called()

@@ -1,7 +1,8 @@
-"""Tests for the public offline demo mode (Benchmark and Replay only, no keys or DB)."""
+"""Tests for the public offline demo mode (Benchmark and Replay forecast only, no keys or DB)."""
 
 from __future__ import annotations
 
+import ast
 import os
 import sys
 from pathlib import Path
@@ -12,6 +13,19 @@ from streamlit.testing.v1 import AppTest
 APP_DIR = Path(__file__).resolve().parents[1] / "streamlit_app"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
+
+
+def test_app_py_has_no_recommendation_or_mistral_imports():
+    tree = ast.parse((APP_DIR / "app.py").read_text(encoding="utf-8"))
+    forbidden = ("views.copilot", "views.fluvial", "copilot.agent", "copilot.services", "mistralai")
+    imports: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imports.append(node.module)
+    bad = [mod for mod in imports if any(mod == f or mod.startswith(f + ".") for f in forbidden)]
+    assert not bad, f"Unexpected imports in app.py: {bad}"
 
 
 def test_demo_mode_offers_benchmark_and_replay_only():
@@ -35,11 +49,11 @@ def test_demo_mode_offers_benchmark_and_replay_only():
         assert source_ctrl.value == "Benchmark"
         assert "Sample" not in source_ctrl.options
         assert "ClickHouse" not in source_ctrl.options
+        assert not list(app.toggle)
         assert any("Public demo mode" in c.value for c in app.caption)
         assert any("30 basin CAMELS-FR benchmark" in t.value for t in app.title)
         assert [tab.label for tab in app.tabs] == ["Overview & Regimes", "Station Explorer"]
 
-        # Toggle weather mode to observed diagnostic and pick a station.
         app.segmented_control(key="benchmark_weather_mode").set_value(
             "Observed weather (diagnostic)"
         ).run()
@@ -48,13 +62,16 @@ def test_demo_mode_offers_benchmark_and_replay_only():
         station_box.set_value(station_box.options[1]).run()
         assert not app.exception
 
-        # Switch to Replay and confirm simplified collapsed expanders + backtest note.
         app.segmented_control(key="source").set_value("Replay").run()
         assert not app.exception
+        assert not list(app.toggle)
         assert any("Flow only, no rain included." in item.value for item in app.info)
         assert any(
             "Single run Timestral backtest" in c.value for c in app.tabs[1].caption
         )
+        assert all("What to do" not in table.value.columns for table in app.table)
+        assert not any("Orchestrator plan" in panel.label for panel in app.expander)
+        assert not any("Water-saving plan" in h.value for h in app.header)
         ch_mock.assert_not_called()
         mistral_mock.assert_not_called()
 
@@ -69,5 +86,6 @@ def test_demo_entrypoint_runs_without_env():
         assert not app.exception
         assert app.segmented_control(key="source").options == ["Benchmark", "Replay"]
         assert app.segmented_control(key="source").value == "Benchmark"
+        assert not list(app.toggle)
         ch_mock.assert_not_called()
         mistral_mock.assert_not_called()

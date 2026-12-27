@@ -337,22 +337,20 @@ def test_core_modules_do_not_import_forbidden_dependencies():
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
-def test_app_shows_forecasts_with_recommendations_switched_off():
-    with patch.dict(os.environ, {"CHATEAU_RECOMMENDATIONS": "0"}):
-        replay_app = AppTest.from_file(str(APP_DIR / "app.py"), default_timeout=10).run()
-        replay_app.segmented_control(key="source").set_value("Replay").run()
-        assert not replay_app.exception
-        assert len(replay_app.tabs[0].get("vega_lite_chart")) >= 1
-        assert any("Recommendations are switched off." in c.value for c in replay_app.caption)
-        assert not any("Orchestrator plan" in panel.label for panel in replay_app.expander)
+def test_app_shows_forecasts_without_recommendations():
+    replay_app = AppTest.from_file(str(APP_DIR / "app.py"), default_timeout=10).run()
+    replay_app.segmented_control(key="source").set_value("Replay").run()
+    assert not replay_app.exception
+    assert len(replay_app.tabs[0].get("vega_lite_chart")) >= 1
+    assert not any("Orchestrator plan" in panel.label for panel in replay_app.expander)
+    assert all("What to do" not in table.value.columns for table in replay_app.table)
 
     sample = json.loads((APP_DIR / "data" / "samples" / "river.json").read_text(encoding="utf-8"))
     with (
         patch.dict(
             os.environ,
             {
-                "CHATEAU_RECOMMENDATIONS": "0",
-                "MISTRAL_API_KEY": "test",
+                "MISTRAL_API_KEY": "",
                 "CLICKHOUSE_HOST": "test",
                 "CLICKHOUSE_PASSWORD": "test",
                 "COPILOT_STATION_ID": "O001004003",
@@ -380,5 +378,5 @@ def test_app_shows_forecasts_with_recommendations_switched_off():
         live_app.button(key="open_river_bulletin").click().run()
         assert not live_app.exception
         assert len(live_app.tabs[0].get("vega_lite_chart")) >= 1
-        assert any("Recommendations are switched off." in c.value for c in live_app.caption)
+        assert not any("Draft" in b.label for b in live_app.button)
         run_mock.assert_not_called()

@@ -32,6 +32,17 @@ with st.sidebar:
         required=True,
         key="source",
     )
+    default_recommendations = os.environ.get("CHATEAU_RECOMMENDATIONS", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    show_recommendations = st.toggle(
+        "Show recommendations",
+        value=default_recommendations,
+        key="show_recommendations",
+    )
 
 live_source = source == "ClickHouse"
 
@@ -90,9 +101,12 @@ if source == "Replay":
         st.info("Simulated low-flow drill with captured ClickHouse forecasts and agent responses.")
         RenderForecast(replay["observed"], replay["forecast"], None, replay["anomaly_score"], live=True)
         RenderForecastEvidence(replay, replay["forecast_sql"])
-        RenderDraft(replay["draft"])
-        RenderRunExtras(replay["draft"])
-        st.caption("Captured decision status · Awaiting review")
+        if show_recommendations:
+            RenderDraft(replay["draft"])
+            RenderRunExtras(replay["draft"])
+            st.caption("Captured decision status · Awaiting review")
+        else:
+            st.caption("Recommendations are switched off.")
     with backtest:
         RenderBacktest(replay["backtest"], f"the Timestral run issued {replay['backtest_issued_at']}",
                        metrics=replay["backtest_metrics"])
@@ -190,28 +204,31 @@ else:
         )
         if live_source:
             RenderForecastEvidence(data, live.forecast_sql())
-        sector = (
-            st.segmented_control(
-                "Copilot mode",
-                ["Irrigation (Farm)", "Fluvial Transport (Barges)"],
-                default="Irrigation (Farm)",
-                label_visibility="collapsed",
-                key="copilot_sector_mode",
+        if show_recommendations:
+            sector = (
+                st.segmented_control(
+                    "Copilot mode",
+                    ["Irrigation (Farm)", "Fluvial Transport (Barges)"],
+                    default="Irrigation (Farm)",
+                    label_visibility="collapsed",
+                    key="copilot_sector_mode",
+                )
+                or "Irrigation (Farm)"
             )
-            or "Irrigation (Farm)"
-        )
-        if sector == "Fluvial Transport (Barges)":
-            RenderFluvialCopilot(
-                station_id,
-                meta["name"] if meta else "Selected river",
-                data["forecast"],
-                q20,
-                live_source=live_source,
-                incident=incident,
-            )
+            if sector == "Fluvial Transport (Barges)":
+                RenderFluvialCopilot(
+                    station_id,
+                    meta["name"] if meta else "Selected river",
+                    data["forecast"],
+                    q20,
+                    live_source=live_source,
+                    incident=incident,
+                )
+            else:
+                RenderCopilot(sample, farmer, station_id, stations.get(station_id),
+                              live_source=live_source, incident=incident)
         else:
-            RenderCopilot(sample, farmer, station_id, stations.get(station_id),
-                          live_source=live_source, incident=incident)
+            st.caption("Recommendations are switched off.")
     with backtest:
         if live_source and station_id:
             try:

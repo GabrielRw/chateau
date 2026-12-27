@@ -5,17 +5,14 @@ from typing import Any
 
 import requests
 from clickhouse_connect.driver.exceptions import ClickHouseError
-from jsonschema import ValidationError, validate
+from jsonschema import validate
 
+from copilot.ports import ToolError, parse_arguments
 from copilot.services import query
 
 TIMEOUT_SECONDS = 15
 HEADERS = {"User-Agent": "drought-bulletin-copilot"}
 NO_ARGUMENTS = {"type": "object", "properties": {}, "additionalProperties": False}
-
-
-class ToolError(Exception):
-    pass
 
 
 def latest_run(table: str) -> str:
@@ -216,18 +213,6 @@ def specs() -> list[dict[str, Any]]:
         }
         for name, (_, text, schema) in TOOLS.items()
     ]
-
-
-def parse_arguments(
-    arguments: str | dict[str, Any], schema: dict[str, Any]
-) -> dict[str, Any]:
-    try:
-        parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
-        validate(parsed, schema)
-    except (ValueError, ValidationError) as error:
-        message = error.message if isinstance(error, ValidationError) else str(error)
-        raise ToolError(f"Invalid arguments: {message}") from error
-    return parsed
 
 
 def dispatch(

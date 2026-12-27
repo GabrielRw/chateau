@@ -5,6 +5,7 @@ from typing import Any
 import streamlit as st
 from clickhouse_connect.driver.exceptions import ClickHouseError
 from copilot import agent, services
+from copilot.records import infer_rain_included
 from views.forecast import RenderFlowChart
 from views.review import LoadLatestDraft, RenderHumanReview
 
@@ -86,6 +87,11 @@ def RenderDraft(draft: dict[str, Any]) -> None:
         f"Timestral forecast issued {draft['forecast_issued_at'] or 'unknown'} · "
         f"{draft['horizon_days'] or 0}-day horizon"
     )
+    rain_flag = draft.get("forecast_rain_included")
+    if rain_flag is None:
+        rain_flag = infer_rain_included(draft.get("forecast_model", ""))
+    if rain_flag is False:
+        st.info("Flow only, no rain included.")
     if (draft.get("incident") or {}).get("simulated"):
         st.caption("Simulated low-flow drill")
     st.markdown(draft["summary"])

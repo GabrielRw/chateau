@@ -999,6 +999,8 @@ def run_irrigation(
                     "farmer": farmer,
                     "specialist_reports": reports,
                     "forecast": results.get("get_forecast"),
+                    "forecast_last_observation_date": resolved.last_observation_date if resolved else "unknown",
+                    "forecast_rain_included": resolved.rain_included if resolved else "unknown",
                     "restrictions": results.get("get_water_restrictions"),
                 },
                 tracker,
@@ -1162,6 +1164,8 @@ def run_irrigation(
                 "data_gaps": plan["data_gaps"] + rules.missing_data(results, restrictions),
                 "forecast_issued_at": resolved.forecast_date,
                 "forecast_model": resolved.model,
+                "forecast_last_observation_date": resolved.last_observation_date,
+                "forecast_rain_included": resolved.rain_included,
                 "incident": farmer.get("incident"),
                 "horizon_days": resolved.horizon_days,
                 "specialist_reports": reports,
@@ -1248,6 +1252,8 @@ def run_fluvial(
             )
             evidence: dict[str, Any] = {
                 "forecast": trimmed.to_tool_dict(),
+                "forecast_last_observation_date": trimmed.last_observation_date,
+                "forecast_rain_included": trimmed.rain_included,
                 "vessel": vessel_label,
                 "q20_m3_s": q20_m3_s,
                 "incident": incident,

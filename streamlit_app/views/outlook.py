@@ -2,6 +2,7 @@
 
 import live
 import streamlit as st
+from copilot.records import infer_rain_included
 from views.forecast import RenderForecast
 
 MAX_DAYS = 90
@@ -57,5 +58,12 @@ def RenderCustomForecast(station_id: str) -> None:
         live.forecast_stations.clear()
         live.load.clear()
 
-    RenderForecast(stored["observed"], stored["forecast"], None, None, live=True)
+    RenderForecast(
+        stored["observed"],
+        stored["forecast"],
+        None,
+        None,
+        live=True,
+        rain_included=infer_rain_included(stored["model"]),
+    )
     st.caption(f"Model · {stored['model']}")

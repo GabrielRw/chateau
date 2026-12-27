@@ -6,11 +6,13 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 
 import clickhouse_connect
 import pandas as pd
 import streamlit as st
+from copilot.records import infer_rain_included
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -98,6 +100,8 @@ def load(station_id: str) -> dict | None:
         "station_id": station_id,
         "issued_at": issued_at.isoformat(),
         "model": model,
+        "last_observation_date": observed[-1]["date"] if observed else "unknown",
+        "rain_included": infer_rain_included(model),
         "observed": observed,
         "forecast": forecast,
         "backtest": [
@@ -331,11 +335,11 @@ def forget_job(station_id: str, issued_at, horizon: int) -> None:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def weather_forecast_end(station_id: str):
-    """Last day covered by the stored Open-Meteo forecast, or None."""
+    """Last day covered by the stored Open-Meteo forecast issued on or before today, or None."""
     return _client().query(
         "SELECT maxOrNull(date) FROM weather FINAL WHERE station_id = {s:String} AND kind = 'forecast' "
         "AND issued_at <= {d:Date}",
-        parameters={"s": station_id, "d": last_observed(station_id)},
+        parameters={"s": station_id, "d": date.today()},
     ).first_row[0]
 
 

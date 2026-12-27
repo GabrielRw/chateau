@@ -8,6 +8,7 @@ import incidents
 import live
 import streamlit as st
 from clickhouse_connect.driver.exceptions import ClickHouseError
+from copilot.records import infer_rain_included
 from views.backtest import RenderBacktestComparison
 from views.copilot import RenderCopilot, RenderDraft, RenderRunExtras
 from views.fluvial import RenderFluvialCopilot
@@ -99,7 +100,14 @@ if source == "Replay":
     bulletin, backtest = st.tabs(["Bulletin", "Backtest"])
     with bulletin:
         st.info("Simulated low-flow drill with captured ClickHouse forecasts and agent responses.")
-        RenderForecast(replay["observed"], replay["forecast"], None, replay["anomaly_score"], live=True)
+        RenderForecast(
+            replay["observed"],
+            replay["forecast"],
+            None,
+            replay["anomaly_score"],
+            live=True,
+            rain_included=infer_rain_included(replay.get("model", "")),
+        )
         RenderForecastEvidence(replay, replay["forecast_sql"])
         if show_recommendations:
             RenderDraft(replay["draft"])
@@ -201,6 +209,11 @@ else:
             data.get("threshold"),
             data["anomaly_score"],
             live=live_source,
+            rain_included=(
+                data.get("rain_included", infer_rain_included(data.get("model", "")))
+                if live_source
+                else None
+            ),
         )
         if live_source:
             RenderForecastEvidence(data, live.forecast_sql())

@@ -75,14 +75,15 @@ def weather(station_id: str, start: date, end: date, as_of: date) -> pd.DataFram
     """Daily precipitation and temperature from `start` to `end` as known covariates.
 
     rank 0 = CAMELS-FR, 1 = Open-Meteo observed, 2 = Open-Meteo forecast.
-    Forecast rows are read as of `as_of`: a forecast fetched after the issue date cannot
-    inform it.
+    Forecast rows are read as of `as_of`: a forecast fetched after `as_of` cannot inform it.
     """
     df = clickhouse().query_df(
-        "SELECT date, precip_mm, temp_c, 0 AS rank FROM observations FINAL "
+        "SELECT date, precip_mm, temp_c, 0 AS rank, CAST(NULL AS Nullable(Date)) AS issued_at "
+        "FROM observations FINAL "
         "WHERE station_id = {s:String} AND date BETWEEN {a:Date} AND {b:Date} AND precip_mm IS NOT NULL "
         "UNION ALL SELECT date, argMax(precip_mm, issued_at) AS precip_mm, "
-        "argMax(temp_c, issued_at) AS temp_c, if(kind = 'observed', 1, 2) AS rank FROM weather FINAL "
+        "argMax(temp_c, issued_at) AS temp_c, if(kind = 'observed', 1, 2) AS rank, "
+        "CAST(max(issued_at) AS Nullable(Date)) AS issued_at FROM weather FINAL "
         "WHERE station_id = {s:String} AND date BETWEEN {a:Date} AND {b:Date} "
         "AND (kind = 'observed' OR issued_at <= {d:Date}) GROUP BY date, rank",
         parameters={"s": station_id, "a": start, "b": end, "d": as_of},
@@ -90,22 +91,77 @@ def weather(station_id: str, start: date, end: date, as_of: date) -> pd.DataFram
     return None if df.empty else df.assign(date=pd.to_datetime(df["date"]))
 
 
-def covariates(station_id: str, context: pd.Series, horizon: int, future_kind: str):
-    """(1, 2, T + horizon) array of precipitation and temperature, or None."""
+_WX_PRIORITY = {2: 0, 0: 1, 1: 2}  # Open-Meteo observed > CAMELS-FR > Open-Meteo forecast
+
+
+def _complete_dates(df: pd.DataFrame, expected: pd.DatetimeIndex) -> bool:
+    if len(expected) == 0:
+        return True
+    if df.empty:
+        return False
+    valid = df.dropna(subset=["precip_mm", "temp_c"])
+    return set(expected).issubset(set(valid["date"]))
+
+
+def covariates(
+    station_id: str,
+    context: pd.Series,
+    horizon: int,
+    future_kind: str,
+    *,
+    as_of: date | None = None,
+):
+    """(1, 2, T + horizon) array of precipitation and temperature, or None.
+
+    Separates the last observed flow reading from the forecast origin and `as_of` weather cutoff.
+    """
     start = context.index[0].date()
-    issued = context.index[-1].date()
-    end = issued + timedelta(days=horizon)
-    df = weather(station_id, start, end, issued)
-    if df is None:
+    forecast_origin = context.index[-1].date()
+    non_null = context.dropna()
+    last_flow = non_null.index[-1].date() if not non_null.empty else forecast_origin
+    weather_as_of = as_of if as_of is not None else forecast_origin
+    end = forecast_origin + timedelta(days=horizon)
+    df = weather(station_id, start, end, weather_as_of)
+    if df is None or df.empty:
         return None
-    past = df[(df["date"] <= pd.Timestamp(issued)) & (df["rank"] < 2)]
-    # forecast: Open-Meteo forecast only (rank 2). observed: CAMELS-FR or Open-Meteo observed.
+    df = df.copy()
+    df["date"] = pd.to_datetime(df["date"])
+    if "issued_at" in df.columns:
+        issued_dates = pd.to_datetime(df["issued_at"], errors="coerce").dt.date
+        future_leak = (df["rank"] == 2) & issued_dates.notna() & (issued_dates > weather_as_of)
+        df = df[~future_leak]
+    if df.empty:
+        return None
+
+    past = df[(df["date"] <= pd.Timestamp(last_flow)) & (df["rank"] < 2)]
+    gap_dates = pd.date_range(
+        pd.Timestamp(last_flow) + pd.Timedelta(days=1),
+        pd.Timestamp(forecast_origin),
+        freq="D",
+    )
+    gap_ranks = (0, 1, 2) if future_kind == "forecast" else (0, 1)
+    gap_df = df[df["date"].isin(gap_dates) & df["rank"].isin(gap_ranks)]
+    if not _complete_dates(gap_df, gap_dates):
+        return None
+
+    horizon_dates = pd.date_range(
+        pd.Timestamp(forecast_origin) + pd.Timedelta(days=1),
+        pd.Timestamp(end),
+        freq="D",
+    )
     future_ranks = (2,) if future_kind == "forecast" else (0, 1)
-    future = df[(df["date"] > pd.Timestamp(issued)) & df["rank"].isin(future_ranks)]
-    if future["date"].nunique() < horizon:
+    future_df = df[df["date"].isin(horizon_dates) & df["rank"].isin(future_ranks)]
+    if not _complete_dates(future_df, horizon_dates):
         return None
-    wx = (pd.concat([past, future]).sort_values("rank").groupby("date")[["precip_mm", "temp_c", "rank"]]
-          .last().reindex(pd.date_range(start, end, freq="D")))
+
+    combined = pd.concat([past, gap_df, future_df], ignore_index=True)
+    combined["_priority"] = combined["rank"].map(_WX_PRIORITY).fillna(-1)
+    wx = (
+        combined.sort_values("_priority")
+        .groupby("date")[["precip_mm", "temp_c", "rank"]]
+        .last()
+        .reindex(pd.date_range(start, end, freq="D"))
+    )
     # Open-Meteo (rank 1, 2) onto the SAFRAN 06:00-06:00 UTC hydro-day, like CAMELS-FR (rank 0).
     wx["precip_mm"] = hydro_day(wx["precip_mm"], wx["rank"] >= 1)
     wx = wx[["precip_mm", "temp_c"]].interpolate(limit_direction="both").fillna(0.0)
@@ -144,15 +200,18 @@ def timestral_from_frame(frame: pd.DataFrame, issues, horizon: int, batch: int =
     return {k: np.concatenate(v) for k, v in out.items()}
 
 
-def future_weather(station_id: str, issued_at: date, lat: float) -> pd.DataFrame:
+def future_weather(
+    station_id: str, issued_at: date, lat: float, *, as_of: date | None = None
+) -> pd.DataFrame:
     """Open-Meteo forecast after issued_at (precip on the SAFRAN hydro-day, Oudin PET)."""
     from model.pet import oudin_pet
 
+    cutoff = as_of if as_of is not None else issued_at
     wx = clickhouse().query_df(
         "SELECT date, argMax(precip_mm, issued_at) AS precip_mm, "
         "argMax(temp_c, issued_at) AS temp_c FROM weather FINAL WHERE station_id = {s:String} "
-        "AND kind = 'forecast' AND date > {d:Date} AND issued_at <= {d:Date} GROUP BY date ORDER BY date",
-        parameters={"s": station_id, "d": issued_at})
+        "AND kind = 'forecast' AND date > {d:Date} AND issued_at <= {c:Date} GROUP BY date ORDER BY date",
+        parameters={"s": station_id, "d": issued_at, "c": cutoff})
     future = wx.set_index(pd.to_datetime(wx["date"]))[["precip_mm", "temp_c"]].astype(float)
     future["precip_mm"] = hydro_day(future["precip_mm"])
     future["pet_mm"] = oudin_pet(future.index, future["temp_c"].to_numpy(), lat)
@@ -169,7 +228,9 @@ def station_frame(station_id: str, issued_at: date, horizon: int, suffix: str) -
     return frame
 
 
-def chateau_ab(station_id: str, issued_at: date, horizon: int, suffix: str) -> dict | None:
+def chateau_ab(
+    station_id: str, issued_at: date, horizon: int, suffix: str, *, as_of: date | None = None
+) -> dict | None:
     """Zero-shot Timestral layers A + B (log-anomaly target, EMA(P-PET) covariates) for any
     station: the chateau fallback when Layer D is not fitted. None without weather."""
     from model.features import forecast_ab
@@ -178,13 +239,13 @@ def chateau_ab(station_id: str, issued_at: date, horizon: int, suffix: str) -> d
     if suffix == "":
         return None
     frame = station_frame(station_id, issued_at, horizon, suffix)
-    future = future_weather(station_id, issued_at, frame.attrs["lat"]) if suffix == "+meteo" else None
+    future = future_weather(station_id, issued_at, frame.attrs["lat"], as_of=as_of) if suffix == "+meteo" else None
     q = forecast_ab(frame, target_fit(frame, issued_at), pd.Timestamp(issued_at), horizon, future)
     return {"p10": q[0.1], "p50": q[0.5], "p90": q[0.9]}
 
 
 def add_storm_head(station_id: str, issued_at: date, horizon: int, q: dict, suffix: str,
-                   q0: float) -> dict:
+                   q0: float, *, as_of: date | None = None) -> dict:
     """Combine Timestral quantiles with the Layer D storm increment (same weather source),
     then widen or narrow p10-p90 by the split-conformal band margin when it is calibrated."""
     from model.layer_d import apply_band, combine, load_layer_d, storm_increment
@@ -195,7 +256,7 @@ def add_storm_head(station_id: str, issued_at: date, horizon: int, q: dict, suff
     if suffix == "":
         return q  # no weather at all: nothing to drive the storm head
     frame = station_frame(station_id, issued_at, horizon, suffix)
-    future = future_weather(station_id, issued_at, frame.attrs["lat"]) if suffix == "+meteo" else None
+    future = future_weather(station_id, issued_at, frame.attrs["lat"], as_of=as_of) if suffix == "+meteo" else None
     inc = storm_increment(ld, frame, pd.Timestamp(issued_at), horizon, future)
     return apply_band(combine(q, inc, q0), getattr(ld, "band_margin", None), ld.eps)
 
@@ -217,10 +278,12 @@ def forecast(
     horizon: int = Query(14, ge=1, le=366),
     weather: str = Query("auto", pattern="^(auto|forecast|observed|none)$"),
     model: str = Query("timestral", pattern="^(timestral|chateau)$"),
+    as_of: date | None = Query(None),
     x_token: str | None = Header(default=None),
 ):
-    """Forecast `horizon` days after `issued_at` using only data up to `issued_at`.
+    """Forecast `horizon` days after `issued_at` using weather issued on or before `as_of`.
 
+    `as_of` defaults to `issued_at` so historical backtests never see weather issued later.
     weather=auto or forecast uses weather issued by the cutoff when available.
     weather=none uses flow only. weather=observed is a perfect-weather diagnostic.
     model=chateau adds the Layer D storm head (model/layer_d.py): each quantile becomes
@@ -229,14 +292,15 @@ def forecast(
     of the 654) fall back to zero-shot Timestral layers A + B ("-chateau-ab").
     """
     check_token(x_token)
+    weather_cutoff = as_of if as_of is not None else issued_at
     context = history(station_id, issued_at)
     known, suffix = None, ""
     if weather in ("auto", "forecast"):
-        known = covariates(station_id, context, horizon, "forecast")
+        known = covariates(station_id, context, horizon, "forecast", as_of=weather_cutoff)
         suffix = "+meteo" if known is not None else ""
     if weather == "observed":
         # Backtest: the rain that actually fell, like a perfect weather forecast.
-        known = covariates(station_id, context, horizon, "observed")
+        known = covariates(station_id, context, horizon, "observed", as_of=weather_cutoff)
         suffix = "+meteo-obs" if known is not None else ""
     name = NAME
     fitted = False
@@ -244,13 +308,25 @@ def forecast(
         from model.layer_d import load_layer_d
 
         fitted = load_layer_d(station_id) is not None
-    ab = chateau_ab(station_id, issued_at, horizon, suffix) if model == "chateau" and not fitted else None
+    ab = (
+        chateau_ab(station_id, issued_at, horizon, suffix, as_of=weather_cutoff)
+        if model == "chateau" and not fitted
+        else None
+    )
     if ab is not None:
         q, name = ab, name + "-chateau-ab"
     else:
         q = run_timestral(context, horizon, known)
         if fitted:
-            q = add_storm_head(station_id, issued_at, horizon, q, suffix, float(context.iloc[-1]))
+            q = add_storm_head(
+                station_id,
+                issued_at,
+                horizon,
+                q,
+                suffix,
+                float(context.iloc[-1]),
+                as_of=weather_cutoff,
+            )
             name += "-chateau"
     out = pd.DataFrame({
         "run_id": str(uuid.uuid4()),

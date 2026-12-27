@@ -85,9 +85,12 @@ def RenderForecast(
     anomaly_score: float | None,
     *,
     live: bool = False,
+    rain_included: bool | str | None = None,
 ) -> None:
     st.header(f"{len(forecast)}-day river flow forecast", anchor=False)
     st.caption("The shaded area shows the p10–p90 prediction interval.")
+    if rain_included is False:
+        st.info("Flow only, no rain included.")
     RenderFlowChart(
         observed,
         forecast,

@@ -13,12 +13,11 @@ ACTIONS = {"water": "Water", "water_less": "Water less", "skip": "Do not water"}
 
 
 def RenderCopilot(
-    sample: dict[str, Any],
     farmer: dict[str, Any],
     station_id: str | None,
     station_name: str | None,
     *,
-    live_source: bool,
+    live_source: bool = True,
     incident: dict | None = None,
     forecast_rows: list[dict[str, Any]] | None = None,
     q20_m3_s: float | None = None,
@@ -26,10 +25,7 @@ def RenderCopilot(
     with st.container(border=True):
         st.header("Water-saving plan", anchor=False)
         if not live_source:
-            st.write(
-                "Sample scenario · A vegetable grower wants to adjust the next irrigation without withdrawing more water."
-            )
-            RenderSampleDraft(sample, station_id)
+            st.info("Connect ClickHouse to draft a live water saving plan.")
             return
         st.write(
             "Farm profile · A vegetable grower adjusting irrigation without withdrawing extra water."
@@ -64,24 +60,6 @@ def RenderCopilot(
             RenderDraft(saved)
             RenderRunExtras(saved)
             RenderHumanReview(saved)
-
-
-def RenderSampleDraft(sample: dict[str, Any], station_id: str | None) -> None:
-    review_key = f"sample_water_review_{station_id}"
-    if st.button("Draft a water-saving plan", type="primary"):
-        st.session_state["draft_visible"] = True
-        st.session_state.pop(review_key, None)
-    if st.session_state.get("draft_visible"):
-        st.markdown("**Sample draft**")
-        st.write(sample["draft"]["summary"])
-        RenderDayPlan({
-            **sample["draft"],
-            "forecast": sample["forecast"],
-            "observed": sample["observed"],
-            "rain": [],
-        })
-        st.caption("The sample has no rain or local restriction data.")
-        RenderHumanReview(sample_key=review_key)
 
 
 def RenderDraft(draft: dict[str, Any]) -> None:
@@ -135,7 +113,10 @@ def RenderRunExtras(draft: dict[str, Any]) -> None:
     metrics = draft.get("metrics")
     evaluations = draft.get("evaluations", draft.get("checks", {}))
     if workflow:
-        with st.expander("Orchestrator plan and agent handoffs", expanded=True):
+        with st.expander("Orchestrator plan and agent handoffs", expanded=False):
+            st.caption(
+                "Captured summaries are shown verbatim from the original run (unedited)."
+            )
             plan = draft.get("execution_plan")
             if plan:
                 names = {"data": "Data", "navigation": "Data", "flow": "Forecast & Anomaly",
@@ -164,7 +145,7 @@ def RenderRunExtras(draft: dict[str, Any]) -> None:
     if draft.get("trace_url"):
         st.link_button("Open Langfuse trace", draft["trace_url"])
     if evaluations:
-        with st.expander("Rule checks and judge scores", expanded=True):
+        with st.expander("Rule checks and judge scores", expanded=False):
             st.table(
                 {"Check": [name.replace("_", " ").capitalize() for name in evaluations],
                  "Score (0–1)": list(evaluations.values())},
@@ -173,7 +154,7 @@ def RenderRunExtras(draft: dict[str, Any]) -> None:
     if draft.get("queries"):
         with st.expander("Station queries from this run"):
             for query in draft["queries"]:
-                st.code(query["sql"], language="sql")
+                st.code(query["sql"], language="sql", wrap_lines=True)
 
 
 def DayLabel(iso_date: str) -> str:

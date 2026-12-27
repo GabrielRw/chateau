@@ -339,13 +339,6 @@ def test_core_modules_do_not_import_forbidden_dependencies():
 
 def test_app_shows_forecasts_with_recommendations_switched_off():
     with patch.dict(os.environ, {"CHATEAU_RECOMMENDATIONS": "0"}):
-        sample_app = AppTest.from_file(str(APP_DIR / "app.py"), default_timeout=10).run()
-        sample_app.button(key="open_river_bulletin").click().run()
-        assert not sample_app.exception
-        assert len(sample_app.tabs[0].get("vega_lite_chart")) >= 1
-        assert any("Recommendations are switched off." in c.value for c in sample_app.caption)
-        assert not any("Draft" in b.label for b in sample_app.button)
-
         replay_app = AppTest.from_file(str(APP_DIR / "app.py"), default_timeout=10).run()
         replay_app.segmented_control(key="source").set_value("Replay").run()
         assert not replay_app.exception

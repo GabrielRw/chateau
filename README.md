@@ -75,7 +75,7 @@ No result files are committed in this repository for those PR 17 figures.
 * **Agent evaluation status**: [evals/](evals/README.md) contains 20 fixed offline cases verified against fake LLM outputs only. Live Mistral Large 4 runs comparing the full workflow against a single call baseline await spend approval (estimated ~\$0.1490 combined).
 * **Historical replay**: the captured replay in `streamlit_app/data/samples/replay.json` uses a flow only forecast (`timestral-28m`, no weather input). Recording a new `+meteo` replay awaits live access.
 * **Illustrative barge values**: fluvial draft and tonnage figures are illustrative flow based estimates with no cited hydraulic rating curve.
-* **Offline demo views**: fictional Sample mode has been removed, and recommendation views plus Mistral API connections are currently disabled in the UI. The app focuses on river flow forecasts, backtests, and the real 30 basin `CAMELS-FR` benchmark (`Benchmark`, `Replay`, and optional live `ClickHouse`).
+* **Offline demo views**: fictional Sample mode, Replay mode, and recommendation views plus Mistral API connections have been removed from the UI. The public demo (`streamlit_app/demo_app.py`) opens full width with no sidebar directly on the real 30 basin `CAMELS-FR` benchmark. Local `streamlit_app/app.py` also includes optional live `ClickHouse` mode.
 
 ## How it works
 
@@ -111,7 +111,7 @@ flowchart LR
 
 ## Quickstart
 
-Benchmark and Replay modes work with no `.env`, API keys, or ClickHouse access (forecast and benchmark only, no Mistral API calls).
+The `Benchmark` view works with no `.env`, API keys, or ClickHouse access (no sidebar, no Mistral API calls).
 
 ```sh
 uv venv --python 3.12
@@ -119,7 +119,7 @@ uv pip install --python .venv/bin/python -r streamlit_app/requirements.txt
 .venv/bin/python -m streamlit run streamlit_app/app.py
 ```
 
-Open `http://127.0.0.1:8501` and pick **Benchmark**, **Replay**, or **ClickHouse** under **Data source**.
+Open `http://127.0.0.1:8501` and pick **Benchmark** or **ClickHouse** under **Data source** (or launch `streamlit_app/demo_app.py` for the full width Benchmark demo with no sidebar).
 
 For ClickHouse mode and local Timestral inference (SciPy is included in `requirements.txt`):
 

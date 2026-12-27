@@ -58,6 +58,8 @@ def test_demo_mode_offers_benchmark_and_replay_only():
             "Observed weather (diagnostic)"
         ).run()
         assert not app.exception
+        app.segmented_control(key="benchmark_map_style").set_value("Satellite").run()
+        assert not app.exception
         station_box = app.selectbox(key="benchmark_station_select")
         station_box.set_value(station_box.options[1]).run()
         assert not app.exception
@@ -89,3 +91,22 @@ def test_demo_entrypoint_runs_without_env():
         assert not list(app.toggle)
         ch_mock.assert_not_called()
         mistral_mock.assert_not_called()
+
+
+def test_benchmark_pydeck_map_builds_light_and_satellite():
+    from views.benchmark import build_benchmark_map_deck, load_benchmark_data
+
+    _, per_station, stations = load_benchmark_data()
+    piv_kge = per_station[per_station["weather_mode"] == "nwp"].pivot(
+        index="station_id", columns="model", values="kge"
+    )
+    selected = stations[0]["station_id"]
+    for is_sat in (False, True):
+        deck = build_benchmark_map_deck(
+            stations, piv_kge, selected_id=selected, is_satellite=is_sat
+        )
+        layer_ids = [layer.id for layer in deck.layers]
+        assert "rivers_core" in layer_ids
+        assert "benchmark_stations" in layer_ids
+        station_layer = next(layer for layer in deck.layers if layer.id == "benchmark_stations")
+        assert len(station_layer.data) == 30

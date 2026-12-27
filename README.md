@@ -86,7 +86,7 @@ For ClickHouse mode and local Timestral inference:
 
    ```sh
    uv pip install --python .venv/bin/python -r requirements.txt
-   .venv/bin/hf download mistralai/Timestral-28M config.json model.safetensors --local-dir models/Timestral-28M
+   .venv/bin/hf download mistralai/Timestral-28M config.json model.safetensors --revision 49b26409ac87b5935539a5d8ffe7f397b720db47 --local-dir models/Timestral-28M
    .venv/bin/uvicorn forecast_server.app:app --env-file .env --host 127.0.0.1 --port 8000
    ```
 

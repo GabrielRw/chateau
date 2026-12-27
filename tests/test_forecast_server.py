@@ -48,3 +48,20 @@ def test_anomaly_records_the_comparison_issue_date():
     assert [row["date"] for row in rows] == ["2026-12-03", "2026-12-04"]
     assert all(row["issued_at"] == "2026-12-02" for row in rows)
     assert all(row["score"] == 0 and row["model"] == "timestral-28m" for row in rows)
+
+
+def test_forecasters_pass_pinned_model_revision():
+    from model import features
+
+    server.forecaster.cache_clear()
+    features.forecaster.cache_clear()
+    try:
+        with patch("timestral.TimestralForecaster.from_pretrained") as load:
+            server.forecaster()
+            features.forecaster()
+        assert load.call_count == 2
+        for call in load.call_args_list:
+            assert call.kwargs["revision"] == features.MODEL_REVISION
+    finally:
+        server.forecaster.cache_clear()
+        features.forecaster.cache_clear()

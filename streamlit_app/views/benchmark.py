@@ -1128,6 +1128,254 @@ def load_seasonal_90d_eval() -> dict[str, Any] | None:
         return None
 
 
+@st.cache_data(show_spinner=False)
+def _load_hydro_diagnostics_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "hydro_diagnostics.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_hydro_diagnostics() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "hydro_diagnostics.json"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_hydro_diagnostics_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+@st.cache_data(show_spinner=False)
+def _load_live_verification_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "live_verification_ledger.json.gz"
+    return json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+
+
+def load_live_verification_ledger() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "live_verification_ledger.json.gz"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_live_verification_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+def _compute_neural_physical_agreement(
+    live_payload: dict[str, Any],
+    bench_stations: list[dict[str, Any]],
+    lead_day: int,
+    threshold_mode: str,
+) -> dict[str, Any]:
+    """Compare Regional LSTM (neural) vs GR6J assim. (physical) alert levels on 30 basins."""
+    idx = max(0, min(int(lead_day) - 1, 13))
+    fcst_dates = live_payload.get("forecast_dates") or []
+    td = str(fcst_dates[idx]) if idx < len(fcst_dates) else None
+    rank = {lvl: i for i, lvl in enumerate(DROUGHT_LEVEL_ORDER[:-1])}  # exclude No data
+    stations_map = live_payload.get("stations") or {}
+
+    exact = close = divergent = 0
+    per_station: dict[str, dict[str, Any]] = {}
+    for s in bench_stations:
+        sid = str(s["station_id"])
+        fcs = (stations_map.get(sid) or {}).get("forecasts") or {}
+        lstm_l = (fcs.get("regional_lstm") or {}).get("p50") or []
+        gr6j_a = (fcs.get("gr6j_assimilated") or {}).get("p50") or []
+        gr6j_o = (fcs.get("gr6j_cemaneige") or {}).get("p50") or []
+        v_lstm = lstm_l[idx] if idx < len(lstm_l) else None
+        v_gr6j = gr6j_a[idx] if idx < len(gr6j_a) else None
+        v_open = gr6j_o[idx] if idx < len(gr6j_o) else None
+        lvl_lstm = classify_drought_level(v_lstm, s, target_date=td, threshold_mode=threshold_mode)
+        lvl_gr6j = classify_drought_level(v_gr6j, s, target_date=td, threshold_mode=threshold_mode)
+        lvl_open = classify_drought_level(v_open, s, target_date=td, threshold_mode=threshold_mode)
+        status = "n/a"
+        if lvl_lstm in rank and lvl_gr6j in rank:
+            diff = abs(rank[lvl_lstm] - rank[lvl_gr6j])
+            if diff == 0:
+                status = "Full agreement"
+                exact += 1
+            elif diff == 1:
+                status = "1 level apart"
+                close += 1
+            else:
+                status = "Divergence"
+                divergent += 1
+        per_station[sid] = {
+            "lstm_flow": v_lstm,
+            "lstm_level": lvl_lstm,
+            "gr6j_assim_flow": v_gr6j,
+            "gr6j_assim_level": lvl_gr6j,
+            "gr6j_open_flow": v_open,
+            "gr6j_open_level": lvl_open,
+            "status": status,
+        }
+    return {
+        "target_date": td,
+        "lead_day": idx + 1,
+        "exact": exact,
+        "close": close,
+        "divergent": divergent,
+        "total": exact + close + divergent,
+        "per_station": per_station,
+    }
+
+
+def _render_station_fdc(selected_id: str, diag: dict[str, Any]) -> None:
+    fdc = (diag.get("fdc_by_station") or {}).get(selected_id)
+    pcts = diag.get("exceedance_pcts") or []
+    if not fdc or not pcts:
+        return
+    st.subheader("Flow Duration Curve (2022 to 2025, archived NWP)", anchor=False)
+    st.caption(
+        "Compares full flow regime exceedance probabilities on log scale: high flows on the left, "
+        "drought low flow tail on the right (Q25 at 75% exceedance, Q05 at 95%)."
+    )
+    series_defs = [
+        ("obs", "Observed", "#22D3EE", [1, 0]),
+        ("regional_lstm_200", "Regional LSTM 200", "#10B981", [1, 0]),
+        ("gr6j_cemaneige", "GR6J CemaNeige", "#E2E8F0", [4, 3]),
+    ]
+    rows: list[dict[str, Any]] = []
+    for key, label, _, _ in series_defs:
+        vals = fdc.get(key) or []
+        for p, v in zip(pcts, vals):
+            if v is not None and float(v) > 0:
+                rows.append({"exceedance": int(p), "flow": max(float(v), 1e-3), "series": label})
+    if not rows:
+        return
+    domain = [lbl for _, lbl, _, _ in series_defs]
+    colors = [col for _, _, col, _ in series_defs]
+    dashes = [dsh for _, _, _, dsh in series_defs]
+    chart = (
+        alt.Chart(alt.Data(values=rows))
+        .mark_line(point=alt.OverlayMarkDef(size=22), strokeWidth=2.1)
+        .encode(
+            x=alt.X("exceedance:Q", title="Exceedance probability (%)", scale=alt.Scale(domain=[0, 100])),
+            y=alt.Y("flow:Q", title="River flow (m³/s, log)", scale=alt.Scale(type="log", zero=False)),
+            color=alt.Color(
+                "series:N",
+                scale=alt.Scale(domain=domain, range=colors),
+                legend=alt.Legend(title=None, orient="top", columns=3),
+            ),
+            strokeDash=alt.StrokeDash(
+                "series:N",
+                scale=alt.Scale(domain=domain, range=dashes),
+                legend=None,
+            ),
+            tooltip=[
+                alt.Tooltip("exceedance:Q", title="Exceedance (%)"),
+                alt.Tooltip("series:N", title="Series"),
+                alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".3f"),
+            ],
+        )
+    )
+    refs = (
+        alt.Chart(alt.Data(values=[{"x": 75, "label": "Q25"}, {"x": 95, "label": "Q05"}]))
+        .mark_rule(color="#F59E0B", strokeDash=[3, 3], strokeWidth=1.2)
+        .encode(x="x:Q", tooltip=[alt.Tooltip("label:N", title="Threshold")])
+    )
+    st.altair_chart((chart + refs).properties(width="container", height=270), width="stretch")
+
+
+def _render_reliability_and_bss_section(diag: dict[str, Any]) -> None:
+    rel = diag.get("reliability") or {}
+    b30 = (rel.get("bench30_nwp") or {}).get("crise_q05") or {}
+    p40 = (rel.get("pub40_obs") or {}).get("crise_q05") or {}
+    if not b30:
+        return
+    st.subheader("Drought probability reliability and Brier Skill Score (BSS)", anchor=False)
+    st.caption(
+        "Evaluates whether forecasted Crise (Q05) probabilities match observed drought frequencies "
+        "on Regional LSTM 200 (2022 to 2025). BSS above 0 beats climatology; 1.0 is perfect."
+    )
+    c1, c2, c3 = st.columns(3)
+    for col, lead in zip((c1, c2, c3), ("+1d", "+7d", "+14d")):
+        s30 = b30.get(lead) or {}
+        s40 = p40.get(lead) or {}
+        bss = s30.get("bss")
+        pub_txt = f"PUB 40: {s40['bss']:+.3f}" if s40.get("bss") is not None else "n/a"
+        col.metric(f"Crise Q05 BSS ({lead})", f"{bss:+.3f}" if bss is not None else "n/a", pub_txt)
+
+    bin_rows: list[dict[str, Any]] = []
+    for lead in ("+1d", "+7d", "+14d"):
+        for b in (b30.get(lead) or {}).get("bins") or []:
+            if b.get("mean_pred") is not None and b.get("obs_freq") is not None and b.get("count", 0) >= 5:
+                bin_rows.append(
+                    {
+                        "lead": lead,
+                        "mean_pred": float(b["mean_pred"]),
+                        "obs_freq": float(b["obs_freq"]),
+                        "count": int(b["count"]),
+                    }
+                )
+    if bin_rows:
+        diag_line = (
+            alt.Chart(alt.Data(values=[{"x": 0.0, "y": 0.0}, {"x": 1.0, "y": 1.0}]))
+            .mark_line(color="#64748B", strokeDash=[4, 4], strokeWidth=1.4)
+            .encode(x="x:Q", y="y:Q")
+        )
+        pts = (
+            alt.Chart(alt.Data(values=bin_rows))
+            .mark_line(point=alt.OverlayMarkDef(size=48), strokeWidth=2.0)
+            .encode(
+                x=alt.X("mean_pred:Q", title="Forecast probability (Crise Q05)", scale=alt.Scale(domain=[0, 1])),
+                y=alt.Y("obs_freq:Q", title="Observed frequency", scale=alt.Scale(domain=[0, 1])),
+                color=alt.Color(
+                    "lead:N",
+                    scale=alt.Scale(domain=["+1d", "+7d", "+14d"], range=["#22D3EE", "#10B981", "#F59E0B"]),
+                    legend=alt.Legend(title=None, orient="top", columns=3),
+                ),
+                tooltip=[
+                    alt.Tooltip("lead:N", title="Lead"),
+                    alt.Tooltip("mean_pred:Q", title="Mean forecast prob", format=".2f"),
+                    alt.Tooltip("obs_freq:Q", title="Observed freq", format=".2f"),
+                    alt.Tooltip("count:Q", title="Samples"),
+                ],
+            )
+        )
+        st.altair_chart((diag_line + pts).properties(width="container", height=270), width="stretch")
+
+
+def _render_live_verification_card(ledger: dict[str, Any]) -> None:
+    st.subheader("Live operational verification ledger", anchor=False)
+    tracking_since = ledger.get("tracking_since") or "today"
+    n_tracked = int(ledger.get("stations_tracked") or 654)
+    vsum = ledger.get("verified_summary") or {}
+    any_scored = any((vsum.get(k) or {}).get("n_verified_pairs", 0) > 0 for k in ("+1d", "+7d", "+14d"))
+    with st.container(border=True):
+        if any_scored:
+            rows = []
+            for lead in ("+1d", "+7d", "+14d"):
+                s = vsum.get(lead) or {}
+                rows.append(
+                    {
+                        "Lead": lead,
+                        "Days scored": s.get("n_days_scored", 0),
+                        "Verified pairs": s.get("n_verified_pairs", 0),
+                        "Live MAE (m³/s)": s.get("mae_m3s"),
+                        "Median abs err": s.get("median_abs_err_m3s"),
+                        "Crise hit rate": f"{s['crise_hit_rate'] * 100:.0f}%"
+                        if s.get("crise_hit_rate") is not None
+                        else "n/a",
+                    }
+                )
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            st.caption(
+                f"Automatically updated daily at 06:15 UTC against arrived Hub'Eau QmnJ gauges "
+                f"(rolling 45 day window, {n_tracked} stations tracked since {tracking_since})."
+            )
+        else:
+            st.markdown(
+                f"**Tracking {n_tracked} live stations since {tracking_since}.**  \n"
+                "Each daily 06:15 UTC run logs `+1d`, `+7d`, and `+14d` forecasts in "
+                "`live_verification_ledger.json.gz`. As real Hub'Eau QmnJ observations arrive "
+                "starting tomorrow, live operational MAE and drought hit rates will populate here automatically."
+            )
+
+
 def _render_seasonal_90d_section(eval_data: dict[str, Any]) -> None:
     ov = eval_data.get("overall") or {}
     by_lead = eval_data.get("by_lead_bucket") or {}
@@ -2808,6 +3056,14 @@ def RenderBenchmark() -> None:
         if seasonal_eval is not None:
             _render_seasonal_90d_section(seasonal_eval)
 
+        hydro_diag = load_hydro_diagnostics()
+        if hydro_diag is not None:
+            _render_reliability_and_bss_section(hydro_diag)
+
+        live_ledger = load_live_verification_ledger()
+        if live_ledger is not None:
+            _render_live_verification_card(live_ledger)
+
         st.subheader("Where each model wins and methodological caveats", anchor=False)
         st.dataframe(
             _where_each_model_wins(mode_df, overall, summary["by_regime"][mode]),
@@ -2912,6 +3168,7 @@ def RenderBenchmark() -> None:
         live_payload = load_live_forecasts()
         live_90d_payload = load_live_forecasts_90d()
         bt_90d_payload = load_backtest_seasonal_90d()
+        hydro_diag = load_hydro_diagnostics()
         vigieau_zones = load_vigieau_zones()
         show_vigieau_zones = False
 
@@ -2922,6 +3179,55 @@ def RenderBenchmark() -> None:
             "Ensemble vs GR6J gain": "gain",
             "Low flow KGE": "low_kge",
         }
+        alpine_demo_sid = next(
+            (s["station_id"] for s in stations if s["station_id"] == "X043401001"),
+            next((s["station_id"] for s in stations if s.get("regime") == "alpine_snow"), stations[0]["station_id"]),
+        )
+        moselle_demo_sid = next(
+            (s["station_id"] for s in stations if s["station_id"] == "A850061001"),
+            stations[0]["station_id"],
+        )
+
+        def _apply_preset_live() -> None:
+            st.session_state["benchmark_map_source"] = f"Live forecast (today + {live_hz_label})"
+            st.session_state["benchmark_map_color_mode"] = f"Drought forecast (1 to {live_hz_label})"
+            st.session_state["live_map_model"] = "regional_lstm"
+            st.session_state["live_map_lead"] = 1
+
+        def _apply_preset_drought2022() -> None:
+            st.session_state["benchmark_map_source"] = "Historical backtest (2022 to 2025)"
+            st.session_state["benchmark_map_color_mode"] = f"Drought forecast (1 to {live_hz_label})"
+            st.session_state["drought_map_model"] = SEASONAL_90D_BT_KEY
+            st.session_state["drought_bt90_issue"] = "2022-06-01"
+            st.session_state["drought_bt90_lead"] = 60
+            st.session_state["bt_hydro_horizon_toggle"] = "90 day ESP"
+            st.session_state["benchmark_station_select"] = moselle_demo_sid
+
+        def _apply_preset_gain() -> None:
+            st.session_state["benchmark_map_source"] = "Historical backtest (2022 to 2025)"
+            st.session_state["benchmark_map_color_mode"] = "Ensemble vs GR6J gain"
+            st.session_state["benchmark_station_select"] = alpine_demo_sid
+
+        if live_payload is not None and bt_90d_payload is not None:
+            p1, p2, p3 = st.columns(3)
+            p1.button(
+                "Live France (654 stations, 90d)",
+                on_click=_apply_preset_live,
+                width="stretch",
+                key="preset_btn_live",
+            )
+            p2.button(
+                "Summer 2022 Drought Replay (+60d)",
+                on_click=_apply_preset_drought2022,
+                width="stretch",
+                key="preset_btn_2022",
+            )
+            p3.button(
+                "Where Neural Beats GR6J (Alpine)",
+                on_click=_apply_preset_gain,
+                width="stretch",
+                key="preset_btn_gain",
+            )
         hist_model_opts = [
             "ensemble_3fam_global",
             "regional_lstm",
@@ -3320,6 +3626,28 @@ def RenderBenchmark() -> None:
         a5.metric("BFI", f"{meta['bfi']:.2f}", border=True)
 
         if use_live_source and live_payload is not None:
+            if selected_id in bench_station_ids and chosen_lead_map <= 14:
+                agr = _compute_neural_physical_agreement(
+                    live_payload, stations, chosen_lead_map, threshold_mode
+                )
+                st_agr = agr["per_station"].get(selected_id) or {}
+                if st_agr.get("lstm_flow") is not None and st_agr.get("gr6j_assim_flow") is not None:
+                    badge_col = (
+                        "#16A34A"
+                        if st_agr["status"] == "Full agreement"
+                        else ("#F59E0B" if st_agr["status"] == "1 level apart" else "#EF4444")
+                    )
+                    st.markdown(
+                        f"<div style='border:1px solid {badge_col};border-radius:8px;padding:8px 12px;"
+                        "margin:6px 0 10px 0;font-size:13px;background:rgba(15,23,42,0.55);'>"
+                        f"<b>Neural vs Physical (+{agr['lead_day']}d): "
+                        f"<span style='color:{badge_col};'>{st_agr['status']}</span></b> · "
+                        f"Regional LSTM: <b>{float(st_agr['lstm_flow']):.2f} m³/s</b> ({st_agr['lstm_level']}) · "
+                        f"GR6J assim.: <b>{float(st_agr['gr6j_assim_flow']):.2f} m³/s</b> ({st_agr['gr6j_assim_level']}) · "
+                        f"30 basin consensus: {agr['exact']}/{agr['total']} exact, {agr['close']} within 1 level, "
+                        f"{agr['divergent']} divergent</div>",
+                        unsafe_allow_html=True,
+                    )
             _render_live_station_hydrograph(
                 selected_id,
                 live_payload,
@@ -3460,3 +3788,6 @@ def RenderBenchmark() -> None:
                     .properties(height=max(120, 30 * len(station_selected)))
                 )
                 st.altair_chart(st_chart, width="stretch")
+
+            if hydro_diag is not None:
+                _render_station_fdc(selected_id, hydro_diag)

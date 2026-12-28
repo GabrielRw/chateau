@@ -1313,21 +1313,42 @@ def _render_station_fdc(selected_id: str, diag: dict[str, Any]) -> None:
         "drought low flow tail on the right (Q25 at 75% exceedance, Q05 at 95%)."
     )
     series_defs = [
-        ("obs", "Observed", "#22D3EE", [1, 0]),
-        ("regional_lstm_200", "Regional LSTM 200", "#10B981", [1, 0]),
-        ("gr6j_cemaneige", "GR6J CemaNeige", "#E2E8F0", [4, 3]),
+        ("obs", "Observed", "#22D3EE", [1, 0], True),
+        ("regional_lstm_200", "Regional LSTM 200", "#10B981", [1, 0], True),
+        ("ensemble_3fam_global", "Quantile Ensemble", "#A855F7", [1, 0], True),
+        ("gr6j_assimilated", "GR6J assim.", "#F59E0B", [5, 3], True),
+        ("gr6j_cemaneige", "GR6J CemaNeige", "#E2E8F0", [4, 3], False),
+        ("timestral_28m_seq_more_win_no_noise", "Timestral Seq", "#3B82F6", [1, 0], False),
+        ("regional_lstm", "Regional LSTM 30", "#EC4899", [2, 2], False),
+        ("hybrid_gr6j_residual", "Hybrid GR6J", "#F97316", [6, 2], False),
     ]
+    available_defs = [item for item in series_defs if fdc.get(item[0])]
+    if not available_defs:
+        return
+
+    cols = st.columns(4)
+    active_defs = []
+    for idx, item in enumerate(available_defs):
+        key, label, _, _, default_on = item
+        with cols[idx % 4]:
+            if st.checkbox(label, value=default_on, key=f"fdc_show_{key}"):
+                active_defs.append(item)
+
+    if not active_defs:
+        st.info("Select at least one curve above to display the Flow Duration Curve.")
+        return
+
     rows: list[dict[str, Any]] = []
-    for key, label, _, _ in series_defs:
+    for key, label, _, _, _ in active_defs:
         vals = fdc.get(key) or []
         for p, v in zip(pcts, vals):
             if v is not None and float(v) > 0:
                 rows.append({"exceedance": int(p), "flow": max(float(v), 1e-3), "series": label})
     if not rows:
         return
-    domain = [lbl for _, lbl, _, _ in series_defs]
-    colors = [col for _, _, col, _ in series_defs]
-    dashes = [dsh for _, _, _, dsh in series_defs]
+    domain = [lbl for _, lbl, _, _, _ in active_defs]
+    colors = [col for _, _, col, _, _ in active_defs]
+    dashes = [dsh for _, _, _, dsh, _ in active_defs]
     chart = (
         alt.Chart(alt.Data(values=rows))
         .mark_line(point=alt.OverlayMarkDef(size=22), strokeWidth=2.1)
@@ -1337,7 +1358,7 @@ def _render_station_fdc(selected_id: str, diag: dict[str, Any]) -> None:
             color=alt.Color(
                 "series:N",
                 scale=alt.Scale(domain=domain, range=colors),
-                legend=alt.Legend(title=None, orient="top", columns=3),
+                legend=alt.Legend(title=None, orient="top", columns=4),
             ),
             strokeDash=alt.StrokeDash(
                 "series:N",

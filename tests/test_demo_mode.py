@@ -62,7 +62,7 @@ def test_demo_mode_shows_benchmark_only_without_sidebar():
         assert not app.exception
 
         app.segmented_control(key="benchmark_weather_mode").set_value(
-            "Observed weather (diagnostic)"
+            "Observed weather (perfect rain upper bound)"
         ).run()
         assert not app.exception
         app.radio(key="benchmark_map_style").set_value("Satellite").run()

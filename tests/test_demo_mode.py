@@ -351,3 +351,31 @@ def test_map_click_scroll_anchor_and_flag_consumed():
     assert not at.exception, [e.value for e in at.exception]
     assert any("station-curve-anchor" in m.value for m in at.markdown)
     assert not at.session_state.get("_scroll_to_station_curve", False)
+
+
+def test_benchmark_view_imports_without_repo_root_or_torch():
+    """Simulate Streamlit Community Cloud: cwd=streamlit_app/, no repo root on sys.path, no torch."""
+    import subprocess
+    import sys
+
+    app_dir = Path(__file__).resolve().parents[1] / "streamlit_app"
+    repo_root = str(Path(__file__).resolve().parents[1])
+    code = (
+        "import sys\n"
+        f"sys.path[:] = [p for p in sys.path if p not in ({repo_root!r}, '')]\n"
+        f"sys.path.insert(0, {str(app_dir)!r})\n"
+        "sys.modules['torch'] = None\n"
+        "import numpy as np\n"
+        "import views.benchmark as bm\n"
+        "bf = bm.lyne_hollick_baseflow(np.array([1.0, 5.0, 2.0, 1.5, 1.2]))\n"
+        "assert len(bf) == 5\n"
+        "assert 'torch' not in sys.modules or sys.modules['torch'] is None\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(app_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

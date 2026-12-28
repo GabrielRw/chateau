@@ -6,6 +6,7 @@ import base64
 import gzip
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,11 @@ from views.map import (
     load_france_geo_layers,
     satellite_map_style_url,
 )
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 from model.hydro.features import lyne_hollick_baseflow
 
 BENCHMARK_DIR = Path(__file__).resolve().parents[2] / "benchmark" / "multi_basin"

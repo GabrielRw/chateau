@@ -2850,11 +2850,7 @@ def _render_station_hydrograph(
         else:
             dash_patterns.append([1, 0] if m == "ensemble_3fam_global" else [6, 3])
 
-    color_domain = list(line_domain)
-    color_range = list(line_colors)
-    for m, blabel in zip(band_models, band_labels):
-        color_domain.append(blabel)
-        color_range.append(MODEL_COLORS[MODEL_LABELS[m]])
+    band_colors = [MODEL_COLORS[MODEL_LABELS[m]] for m in band_models]
 
     def _safe_flow(v: float) -> float:
         return max(float(v), 1e-3) if use_log else float(v)
@@ -2907,6 +2903,8 @@ def _render_station_hydrograph(
             col = f"{m}_p50"
             if col in view_df.columns and pd.notna(r[col]):
                 lbl_m = MODEL_LABELS[m]
+                # Keep open loop GR6J CemaNeige continuous across re issue lines.
+                seg_k = lbl_m if m == "gr6j_cemaneige" else f"{lbl_m}|{iss}"
                 line_rows.append(
                     {
                         "target_date": td,
@@ -2914,7 +2912,7 @@ def _render_station_hydrograph(
                         "lead_day": lead_lbl,
                         "flow": _safe_flow(float(r[col])),
                         "series": lbl_m,
-                        "segment_key": f"{lbl_m}|{iss}",
+                        "segment_key": seg_k,
                     }
                 )
 
@@ -2940,8 +2938,13 @@ def _render_station_hydrograph(
     y_scale = alt.Scale(type="log", zero=False) if use_log else alt.Scale(zero=False)
     color_enc = alt.Color(
         "series:N",
-        scale=alt.Scale(domain=color_domain, range=color_range),
+        scale=alt.Scale(domain=line_domain, range=line_colors),
         legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
+    )
+    band_color_enc = alt.Color(
+        "series:N",
+        scale=alt.Scale(domain=band_labels, range=band_colors),
+        legend=None,
     )
 
     band_opacity = 0.28 if len(band_models) == 1 else 0.18
@@ -2955,7 +2958,7 @@ def _render_station_hydrograph(
                 x=detail_date_enc,
                 y=alt.Y("p10:Q", title=flow_title, scale=y_scale),
                 y2="p90:Q",
-                color=color_enc,
+                color=band_color_enc,
                 detail="segment_key:N",
             )
         )
@@ -2966,19 +2969,24 @@ def _render_station_hydrograph(
             .encode(
                 x=detail_date_enc,
                 y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
-                color=alt.Color(
-                    "series:N",
-                    scale=alt.Scale(domain=color_domain, range=color_range),
-                    legend=None,
-                ),
+                color=band_color_enc,
                 detail="segment_key:N",
             )
         )
-    if line_rows:
+    obs_rows = [r for r in line_rows if r["series"] == obs_label]
+    fcst_line_rows = [r for r in line_rows if r["series"] != obs_label]
+    line_tooltip = [
+        alt.Tooltip("target_date:T", title="Date"),
+        alt.Tooltip("series:N", title="Series"),
+        alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+        alt.Tooltip("issued_at:N", title="Issued"),
+        alt.Tooltip("lead_day:N", title="Lead"),
+    ]
+    if fcst_line_rows:
         layers.append(
-            alt.Chart(alt.Data(values=line_rows))
+            alt.Chart(alt.Data(values=fcst_line_rows))
             .transform_filter(brush)
-            .mark_line(strokeWidth=2.3, clip=True)
+            .mark_line(strokeWidth=2.0, clip=True)
             .encode(
                 x=detail_date_enc,
                 y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
@@ -2989,13 +2997,19 @@ def _render_station_hydrograph(
                     legend=None,
                 ),
                 detail="segment_key:N",
-                tooltip=[
-                    alt.Tooltip("target_date:T", title="Date"),
-                    alt.Tooltip("series:N", title="Series"),
-                    alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
-                    alt.Tooltip("issued_at:N", title="Issued"),
-                    alt.Tooltip("lead_day:N", title="Lead"),
-                ],
+                tooltip=line_tooltip,
+            )
+        )
+    if obs_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=obs_rows))
+            .transform_filter(brush)
+            .mark_line(strokeWidth=2.8, clip=True)
+            .encode(
+                x=detail_date_enc,
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
+                color=color_enc,
+                tooltip=line_tooltip,
             )
         )
 

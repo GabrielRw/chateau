@@ -1808,17 +1808,23 @@ def RenderBenchmark() -> None:
 
     stations_by_id = {row["station_id"]: row for row in stations}
 
-    st.title("30 basin CAMELS-FR benchmark", anchor=False)
+    st.title("France 14 day River Flow & Drought Forecast", anchor=False)
     st.caption(
-        "Preregistered evaluation on 30 stratified French gauging stations across 5 regimes. "
-        "Train 2012 to 2019, validation and conformal calibration 2020 to 2021, "
-        f"held out test 2022-06-01 to 2025-11-30 ({summary['test_issue_dates']} non overlapping "
-        "14 day windows per station)."
+        "Daily probabilistic forecasts across 654 CAMELS-FR stations (Hub'Eau, OpenMeteo, "
+        "and official VigiEau decrees), backed by a preregistered 30 basin benchmark against "
+        "GR6J CemaNeige."
     )
 
     explorer_tab, overview_tab = st.tabs(["Forecast Map & Stations", "Overview & Regimes"])
 
     with overview_tab:
+        st.subheader("30 basin CAMELS-FR benchmark", anchor=False)
+        st.caption(
+            "Preregistered evaluation on 30 stratified French gauging stations across 5 regimes. "
+            "Train 2012 to 2019, validation and conformal calibration 2020 to 2021, "
+            f"held out test 2022-06-01 to 2025-11-30 ({summary['test_issue_dates']} non overlapping "
+            "14 day windows per station)."
+        )
         weather_label = (
             st.segmented_control(
                 "Historical backtest weather input (2022 to 2025)",

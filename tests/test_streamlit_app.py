@@ -85,7 +85,7 @@ class streamlitDemoTest(unittest.TestCase):
             app.segmented_control(key="source").options,
             ["Benchmark", "ClickHouse"],
         )
-        self.assertTrue(any("30 basin CAMELS-FR benchmark" in t.value for t in app.title))
+        self.assertTrue(any("France 14 day River Flow & Drought Forecast" in t.value for t in app.title))
         self.assertEqual([tab.label for tab in app.tabs], ["Forecast Map & Stations", "Overview & Regimes"])
 
 
@@ -174,7 +174,7 @@ class liveCopilotTest(unittest.TestCase):
         app.segmented_control(key="source").set_value("Benchmark").run()
         self.assertFalse(app.exception)
         self.load.assert_not_called()
-        self.assertTrue(any("30 basin CAMELS-FR benchmark" in item.value for item in app.title))
+        self.assertTrue(any("France 14 day River Flow & Drought Forecast" in item.value for item in app.title))
         run.assert_not_called()
 
     @patch.dict(os.environ, {"COPILOT_STATION_ID": ""})

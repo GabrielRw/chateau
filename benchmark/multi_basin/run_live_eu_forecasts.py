@@ -324,6 +324,7 @@ def main() -> None:
             round(float(prev_real[d]), 3) if d in prev_real else None
             for d in history_dates
         ]
+        hist_p = weather_df["precip_mm"].reindex(hist_idx).to_numpy(dtype=np.float64)
         fut_p = weather_df["precip_mm"].reindex(pd.to_datetime(forecast_dates_14)).to_numpy(dtype=np.float64)
         stations_out[sid] = {
             "country": meta["country"],
@@ -331,7 +332,10 @@ def main() -> None:
             "last_observed_date": last_obs_date.isoformat() if hasattr(last_obs_date, "isoformat") else last_obs_date,
             "last_observed_flow_m3s": round(float(last_obs_flow), 3) if last_obs_flow is not None else None,
             "flow_gap_days": gap_days,
-            "history": disp_hist,
+            "history": {
+                "flow_m3s": disp_hist,
+                "precip_mm": _round_list(hist_p, 2),
+            },
             "forecast_precip_mm": _round_list(fut_p, 2),
             "forecasts": {
                 "regional_lstm": {

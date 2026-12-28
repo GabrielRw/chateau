@@ -458,3 +458,30 @@ def test_eu_live_stations_and_forecasts_present():
         p.stat().st_size for p in (repo_root / "benchmark" / "multi_basin" / "artifacts").iterdir() if p.is_file()
     )
     assert total_bytes < 5_000_000, f"artifacts dir too large: {total_bytes} bytes"
+
+
+def test_eu_live_station_hydrographs_render_without_error():
+    """Verify selecting UK and DE live stations renders both 14d and 90d hydrographs cleanly."""
+    import gzip
+
+    repo_root = Path(__file__).resolve().parents[1]
+    eu_fcst_path = repo_root / "benchmark" / "multi_basin" / "results" / "live_forecasts_eu_latest.json.gz"
+    eu_fcst = json.loads(gzip.decompress(eu_fcst_path.read_bytes()).decode("utf-8"))
+    uk_sid = next(sid for sid, rec in eu_fcst["stations"].items() if rec.get("country") == "UK")
+    de_sid = next(sid for sid, rec in eu_fcst["stations"].items() if rec.get("country") == "DE")
+    assert isinstance(eu_fcst["stations"][uk_sid]["history"], dict)
+    assert isinstance(eu_fcst["stations"][de_sid]["history"], dict)
+
+    for sid in (uk_sid, de_sid):
+        for hz in ("14 day NWP", "90 day SEAS5"):
+
+            def _app():
+                from views.benchmark import RenderBenchmark
+
+                RenderBenchmark()
+
+            at = AppTest.from_function(_app, default_timeout=25)
+            at.session_state["benchmark_station_select"] = sid
+            at.session_state["live_hydro_horizon_toggle"] = hz
+            at.run()
+            assert not at.exception, (sid, hz, [e.value for e in at.exception])

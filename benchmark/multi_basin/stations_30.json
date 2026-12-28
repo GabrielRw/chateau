@@ -1,7 +1,7 @@
 [
   {
     "station_id": "W271000101",
-    "name": "La Romanche à Mizoën [Chambon amont]",
+    "name": "La Romanche \u00e0 Mizo\u00ebn [Chambon amont]",
     "river": "La Romanche",
     "lat": 45.0386083512118,
     "lon": 6.18296588168863,
@@ -127,11 +127,15 @@
     "test_coverage": 0.8804,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 7.7120310834813495,
-    "regime": "alpine_snow"
+    "regime": "alpine_snow",
+    "q05_train": 1.13505,
+    "q10_train": 1.298,
+    "q15_train": 1.41315,
+    "q25_train": 1.8255
   },
   {
     "station_id": "X001001002",
-    "name": "La Durance à Val-des-Prés [Les Alberts]",
+    "name": "La Durance \u00e0 Val-des-Pr\u00e9s [Les Alberts]",
     "river": "La Durance",
     "lat": 44.9244877599056,
     "lon": 6.67941853444415,
@@ -257,11 +261,15 @@
     "test_coverage": 0.9953,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 4.581895522388059,
-    "regime": "alpine_snow"
+    "regime": "alpine_snow",
+    "q05_train": 1.592,
+    "q10_train": 1.705,
+    "q15_train": 1.7883,
+    "q25_train": 1.99725
   },
   {
     "station_id": "O111000101",
-    "name": "Le ruisseau de l'Artigue à Auzat [Cibelle]",
+    "name": "Le ruisseau de l'Artigue \u00e0 Auzat [Cibelle]",
     "river": "Le ruisseau de l'Artigue",
     "lat": 42.7093147492687,
     "lon": 1.41829296090258,
@@ -387,11 +395,15 @@
     "test_coverage": 0.9289,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 1.06681734006734,
-    "regime": "alpine_snow"
+    "regime": "alpine_snow",
+    "q05_train": 0.234,
+    "q10_train": 0.278,
+    "q15_train": 0.327,
+    "q25_train": 0.418
   },
   {
     "station_id": "X043401001",
-    "name": "L'Ubaye à Barcelonnette [Abattoir]",
+    "name": "L'Ubaye \u00e0 Barcelonnette [Abattoir]",
     "river": "L'Ubaye",
     "lat": 44.3843029914396,
     "lon": 6.65168955160159,
@@ -517,11 +529,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 10.344683346364347,
-    "regime": "alpine_snow"
+    "regime": "alpine_snow",
+    "q05_train": 2.3941,
+    "q10_train": 2.7042,
+    "q15_train": 3.03565,
+    "q25_train": 3.58675
   },
   {
     "station_id": "X031001001",
-    "name": "La Durance à Embrun [La Clapière]",
+    "name": "La Durance \u00e0 Embrun [La Clapi\u00e8re]",
     "river": "La Durance",
     "lat": 44.5553563644048,
     "lon": 6.49800996762245,
@@ -647,11 +663,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 55.510039093041435,
-    "regime": "alpine_snow"
+    "regime": "alpine_snow",
+    "q05_train": 17.62335,
+    "q10_train": 18.9642,
+    "q15_train": 20.44315,
+    "q25_train": 23.09725
   },
   {
     "station_id": "W231401001",
-    "name": "La Bonne à Entraigues [Pont Battant]",
+    "name": "La Bonne \u00e0 Entraigues [Pont Battant]",
     "river": "La Bonne",
     "lat": 44.900346806996,
     "lon": 5.94445407349268,
@@ -777,11 +797,15 @@
     "test_coverage": 0.9851,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 4.615939682539683,
-    "regime": "alpine_snow"
+    "regime": "alpine_snow",
+    "q05_train": 1.2956,
+    "q10_train": 1.4886,
+    "q15_train": 1.63745,
+    "q25_train": 1.971
   },
   {
     "station_id": "G600061010",
-    "name": "La Durdent à Vittefleur",
+    "name": "La Durdent \u00e0 Vittefleur",
     "river": "La Durdent",
     "lat": 49.8188489725792,
     "lon": 0.63532258940714,
@@ -907,11 +931,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 4.1967615324472245,
-    "regime": "karst_groundwater"
+    "regime": "karst_groundwater",
+    "q05_train": 2.37905,
+    "q10_train": 2.7871,
+    "q15_train": 2.987,
+    "q25_train": 3.19325
   },
   {
     "station_id": "H504063010",
-    "name": "Le Cailly à Notre-Dame-de-Bondeville",
+    "name": "Le Cailly \u00e0 Notre-Dame-de-Bondeville",
     "river": "Le Cailly",
     "lat": 49.4884180684872,
     "lon": 1.04718381602773,
@@ -1037,11 +1065,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 2.7463127443315085,
-    "regime": "karst_groundwater"
+    "regime": "karst_groundwater",
+    "q05_train": 1.672,
+    "q10_train": 1.8241,
+    "q15_train": 1.905,
+    "q25_train": 2.129
   },
   {
     "station_id": "H325041010",
-    "name": "L'Andelle à Vascœuil",
+    "name": "L'Andelle \u00e0 Vasc\u0153uil",
     "river": "L'Andelle",
     "lat": 49.444951176771,
     "lon": 1.38340056181816,
@@ -1167,11 +1199,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 4.070051602814699,
-    "regime": "karst_groundwater"
+    "regime": "karst_groundwater",
+    "q05_train": 2.51505,
+    "q10_train": 2.7341,
+    "q15_train": 2.868,
+    "q25_train": 3.12975
   },
   {
     "station_id": "F453000101",
-    "name": "L'Essonne à Guigneville-sur-Essonne - La Mothe",
+    "name": "L'Essonne \u00e0 Guigneville-sur-Essonne - La Mothe",
     "river": "L'Essonne",
     "lat": 48.4643622989484,
     "lon": 2.34759693476254,
@@ -1297,12 +1333,16 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 3.9325387021110245,
-    "regime": "karst_groundwater"
+    "regime": "karst_groundwater",
+    "q05_train": 2.178,
+    "q10_train": 2.4393,
+    "q15_train": 2.70315,
+    "q25_train": 3.0855
   },
   {
     "station_id": "G111041010",
-    "name": "L'Yères à Touffreville-sur-Eu",
-    "river": "L'Yères",
+    "name": "L'Y\u00e8res \u00e0 Touffreville-sur-Eu",
+    "river": "L'Y\u00e8res",
     "lat": 49.9997805983387,
     "lon": 1.33914647623335,
     "area_km2": 262.8,
@@ -1427,11 +1467,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 2.9903017982799063,
-    "regime": "karst_groundwater"
+    "regime": "karst_groundwater",
+    "q05_train": 1.50605,
+    "q10_train": 1.6191,
+    "q15_train": 1.709,
+    "q25_train": 1.91325
   },
   {
     "station_id": "H226000201",
-    "name": "Le Sausseron à Nesles-la-Vallée",
+    "name": "Le Sausseron \u00e0 Nesles-la-Vall\u00e9e",
     "river": "Le Sausseron",
     "lat": 49.1260852844293,
     "lon": 2.17113817285621,
@@ -1557,11 +1601,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 0.4868146989835809,
-    "regime": "karst_groundwater"
+    "regime": "karst_groundwater",
+    "q05_train": 0.275,
+    "q10_train": 0.294,
+    "q15_train": 0.306,
+    "q25_train": 0.343
   },
   {
     "station_id": "Y503201001",
-    "name": "L'Argens à Châteauvert",
+    "name": "L'Argens \u00e0 Ch\u00e2teauvert",
     "river": "L'Argens",
     "lat": 43.4999439439309,
     "lon": 6.02620344214402,
@@ -1687,11 +1735,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 2.0098248631743547,
-    "regime": "mediterranean_dry"
+    "regime": "mediterranean_dry",
+    "q05_train": 0.6195,
+    "q10_train": 0.83,
+    "q15_train": 0.871,
+    "q25_train": 0.981
   },
   {
     "station_id": "Y531201001",
-    "name": "L'Argens à Roquebrune-sur-Argens",
+    "name": "L'Argens \u00e0 Roquebrune-sur-Argens",
     "river": "L'Argens",
     "lat": 43.4497309715383,
     "lon": 6.63308540618505,
@@ -1817,11 +1869,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 11.145367474589522,
-    "regime": "mediterranean_dry"
+    "regime": "mediterranean_dry",
+    "q05_train": 2.64545,
+    "q10_train": 3.4962,
+    "q15_train": 4.123,
+    "q25_train": 5.58325
   },
   {
     "station_id": "Y532501001",
-    "name": "Le Reyran à Fréjus [Sainte-Brigitte]",
+    "name": "Le Reyran \u00e0 Fr\u00e9jus [Sainte-Brigitte]",
     "river": "Le Reyran",
     "lat": 43.4729093153936,
     "lon": 6.74247590613986,
@@ -1947,11 +2003,15 @@
     "test_coverage": 0.9992,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 0.3818051643192488,
-    "regime": "mediterranean_dry"
+    "regime": "mediterranean_dry",
+    "q05_train": 0.006,
+    "q10_train": 0.012,
+    "q15_train": 0.014,
+    "q25_train": 0.024
   },
   {
     "station_id": "Y510501001",
-    "name": "Le Caramy à Vins-sur-Caramy [Les Marcounious]",
+    "name": "Le Caramy \u00e0 Vins-sur-Caramy [Les Marcounious]",
     "river": "Le Caramy",
     "lat": 43.4410109584543,
     "lon": 6.17347747359878,
@@ -2077,11 +2137,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 1.1785817044566067,
-    "regime": "mediterranean_dry"
+    "regime": "mediterranean_dry",
+    "q05_train": 0.421,
+    "q10_train": 0.476,
+    "q15_train": 0.516,
+    "q25_train": 0.62925
   },
   {
     "station_id": "Y320002001",
-    "name": "Le Lez à Montferrier-sur-Lez [Lavalette]",
+    "name": "Le Lez \u00e0 Montferrier-sur-Lez [Lavalette]",
     "river": "Le Lez",
     "lat": 43.6514652229958,
     "lon": 3.8707597235293,
@@ -2207,11 +2271,15 @@
     "test_coverage": 0.9859,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 1.4906137985725614,
-    "regime": "mediterranean_dry"
+    "regime": "mediterranean_dry",
+    "q05_train": 0.1653,
+    "q10_train": 0.196,
+    "q15_train": 0.2239,
+    "q25_train": 0.27
   },
   {
     "station_id": "Y510661001",
-    "name": "L'Issole à Cabasse [Pont des Fées]",
+    "name": "L'Issole \u00e0 Cabasse [Pont des F\u00e9es]",
     "river": "L'Issole",
     "lat": 43.4433545012051,
     "lon": 6.2223791987956,
@@ -2337,11 +2405,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 0.5921469898358093,
-    "regime": "mediterranean_dry"
+    "regime": "mediterranean_dry",
+    "q05_train": 0.0,
+    "q10_train": 0.0,
+    "q15_train": 0.027,
+    "q25_train": 0.082
   },
   {
     "station_id": "A850061001",
-    "name": "La Moselle à Uckange",
+    "name": "La Moselle \u00e0 Uckange",
     "river": "La Moselle",
     "lat": 49.3167161413481,
     "lon": 6.17271874064085,
@@ -2467,11 +2539,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 127.13313682564504,
-    "regime": "large_mainstem"
+    "regime": "large_mainstem",
+    "q05_train": 18.10695,
+    "q10_train": 21.2529,
+    "q15_train": 24.4909,
+    "q25_train": 34.358
   },
   {
     "station_id": "B720000002",
-    "name": "La Meuse à Chooz - Ile Graviat",
+    "name": "La Meuse \u00e0 Chooz - Ile Graviat",
     "river": "La Meuse",
     "lat": 50.0923354098762,
     "lon": 4.80664290303078,
@@ -2597,11 +2673,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 151.9369921813917,
-    "regime": "large_mainstem"
+    "regime": "large_mainstem",
+    "q05_train": 23.7988,
+    "q10_train": 27.01,
+    "q15_train": 30.17015,
+    "q25_train": 39.2105
   },
   {
     "station_id": "M068061010",
-    "name": "La Sarthe à Saint-Denis-d'Anjou [Beffes]",
+    "name": "La Sarthe \u00e0 Saint-Denis-d'Anjou [Beffes]",
     "river": "La Sarthe",
     "lat": 47.8031601830079,
     "lon": -0.385896889443075,
@@ -2727,11 +2807,15 @@
     "test_coverage": 0.9883,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 50.74980775316456,
-    "regime": "large_mainstem"
+    "regime": "large_mainstem",
+    "q05_train": 9.60335,
+    "q10_train": 11.5468,
+    "q15_train": 13.1819,
+    "q25_train": 16.36175
   },
   {
     "station_id": "U272201001",
-    "name": "Le Doubs à Neublans-Abergement",
+    "name": "Le Doubs \u00e0 Neublans-Abergement",
     "river": "Le Doubs",
     "lat": 46.9216425081247,
     "lon": 5.35059738435289,
@@ -2857,11 +2941,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 147.44059890539484,
-    "regime": "large_mainstem"
+    "regime": "large_mainstem",
+    "q05_train": 17.9278,
+    "q10_train": 23.101,
+    "q15_train": 27.5954,
+    "q25_train": 42.104
   },
   {
     "station_id": "H432021010",
-    "name": "L'Eure à Cailly-sur-Eure",
+    "name": "L'Eure \u00e0 Cailly-sur-Eure",
     "river": "L'Eure",
     "lat": 49.1143820270539,
     "lon": 1.20880730901777,
@@ -2987,11 +3075,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 17.346364347146206,
-    "regime": "large_mainstem"
+    "regime": "large_mainstem",
+    "q05_train": 9.806,
+    "q10_train": 10.7338,
+    "q15_train": 11.5153,
+    "q25_train": 12.729
   },
   {
     "station_id": "H740101001",
-    "name": "L'Oise à Sempigny",
+    "name": "L'Oise \u00e0 Sempigny",
     "river": "L'Oise",
     "lat": 49.5603973999381,
     "lon": 2.98651604784545,
@@ -3117,12 +3209,16 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 33.05349960906958,
-    "regime": "large_mainstem"
+    "regime": "large_mainstem",
+    "q05_train": 8.57685,
+    "q10_train": 10.0477,
+    "q15_train": 11.654,
+    "q25_train": 13.7245
   },
   {
     "station_id": "J321302002",
-    "name": "L'Aber Benoît à Plabennec - Loc Maria",
-    "river": "L'Aber Benoît",
+    "name": "L'Aber Beno\u00eet \u00e0 Plabennec - Loc Maria",
+    "river": "L'Aber Beno\u00eet",
     "lat": 48.524177123375,
     "lon": -4.4067224783949,
     "area_km2": 27.1,
@@ -3247,7 +3343,11 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 0.6074526974198593,
-    "regime": "oceanic_pluvial"
+    "regime": "oceanic_pluvial",
+    "q05_train": 0.123,
+    "q10_train": 0.138,
+    "q15_train": 0.155,
+    "q25_train": 0.199
   },
   {
     "station_id": "J320571001",
@@ -3377,11 +3477,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 0.574010164190774,
-    "regime": "oceanic_pluvial"
+    "regime": "oceanic_pluvial",
+    "q05_train": 0.12005,
+    "q10_train": 0.136,
+    "q15_train": 0.148,
+    "q25_train": 0.177
   },
   {
     "station_id": "J340302001",
-    "name": "L'Elorn à Commana - Kerfornedic",
+    "name": "L'Elorn \u00e0 Commana - Kerfornedic",
     "river": "L'Elorn",
     "lat": 48.3845662515413,
     "lon": -3.99997648328138,
@@ -3507,11 +3611,15 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 0.3291297888975762,
-    "regime": "oceanic_pluvial"
+    "regime": "oceanic_pluvial",
+    "q05_train": 0.042,
+    "q10_train": 0.052,
+    "q15_train": 0.062,
+    "q25_train": 0.09
   },
   {
     "station_id": "J340411001",
-    "name": "[Le ruisseau de Mougau Bihan] à Commana - Moulin Neuf",
+    "name": "[Le ruisseau de Mougau Bihan] \u00e0 Commana - Moulin Neuf",
     "river": "[Le ruisseau de Mougau Bihan]",
     "lat": 48.3971816537391,
     "lon": -3.99406498169336,
@@ -3637,12 +3745,16 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 0.26892963252541047,
-    "regime": "oceanic_pluvial"
+    "regime": "oceanic_pluvial",
+    "q05_train": 0.051,
+    "q10_train": 0.056,
+    "q15_train": 0.063,
+    "q25_train": 0.081
   },
   {
     "station_id": "J272301001",
-    "name": "La Penzé à Taulé - Penhoat",
-    "river": "La Penzé",
+    "name": "La Penz\u00e9 \u00e0 Taul\u00e9 - Penhoat",
+    "river": "La Penz\u00e9",
     "lat": 48.585961465807,
     "lon": -3.92356275058127,
     "area_km2": 142.9,
@@ -3767,12 +3879,16 @@
     "test_coverage": 0.9906,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 2.723530386740332,
-    "regime": "oceanic_pluvial"
+    "regime": "oceanic_pluvial",
+    "q05_train": 0.32795,
+    "q10_train": 0.397,
+    "q15_train": 0.47485,
+    "q25_train": 0.68875
   },
   {
     "station_id": "J451542001",
-    "name": "L'Hôpital [Le Styval] à Concarneau - Moulin de la Haie",
-    "river": "L'Hôpital [Le Styval]",
+    "name": "L'H\u00f4pital [Le Styval] \u00e0 Concarneau - Moulin de la Haie",
+    "river": "L'H\u00f4pital [Le Styval]",
     "lat": 47.8892139982754,
     "lon": -3.87824259915646,
     "area_km2": 23.1,
@@ -3897,6 +4013,10 @@
     "test_coverage": 1.0,
     "nwp_test_coverage": 1.0,
     "test_q_mean": 0.44218999218139166,
-    "regime": "oceanic_pluvial"
+    "regime": "oceanic_pluvial",
+    "q05_train": 0.074,
+    "q10_train": 0.084,
+    "q15_train": 0.092,
+    "q25_train": 0.116
   }
 ]

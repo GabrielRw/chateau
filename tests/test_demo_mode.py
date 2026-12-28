@@ -67,6 +67,16 @@ def test_demo_mode_shows_benchmark_only_without_sidebar():
         assert not app.exception
         app.segmented_control(key="benchmark_map_style").set_value("Satellite").run()
         assert not app.exception
+        app.slider(key="drought_map_lead").set_value(10).run()
+        assert not app.exception
+        app.segmented_control(key="benchmark_map_color_mode").set_value(
+            "Ensemble vs GR6J gain"
+        ).run()
+        assert not app.exception
+        app.segmented_control(key="benchmark_map_color_mode").set_value(
+            "Low flow KGE"
+        ).run()
+        assert not app.exception
         station_box = app.selectbox(key="benchmark_station_select")
         station_box.set_value(station_box.options[1]).run()
         assert not app.exception
@@ -224,3 +234,54 @@ def test_benchmark_cache_invalidates_on_file_change(tmp_path: Path):
         summary_path.write_text(json.dumps({"marker": 2, "extra": True}), encoding="utf-8")
         s2, _, _ = bm.load_benchmark_data()
         assert s2["marker"] == 2
+
+
+def test_stations_have_monotonic_drought_thresholds():
+    from views.benchmark import load_benchmark_data
+
+    _, _, stations = load_benchmark_data()
+    assert len(stations) == 30
+    for s in stations:
+        vals = [
+            float(s["q05_train"]),
+            float(s["q10_train"]),
+            float(s["q15_train"]),
+            float(s["q20_train"]),
+            float(s["q25_train"]),
+        ]
+        assert vals[0] >= 0.0
+        assert vals == sorted(vals), f"Non monotonic thresholds for {s['station_id']}: {vals}"
+
+
+def test_benchmark_map_supports_drought_gain_and_low_kge_modes():
+    from views.benchmark import (
+        DROUGHT_LEVEL_ORDER,
+        _build_drought_snapshot,
+        build_benchmark_map_deck,
+        load_backtest_hydrographs,
+        load_benchmark_data,
+    )
+
+    _, per_station, stations = load_benchmark_data()
+    hydro_df = load_backtest_hydrographs()
+    assert hydro_df is not None
+    nwp = per_station[per_station["weather_mode"] == "nwp"]
+    piv_kge = nwp.pivot(index="station_id", columns="model", values="kge")
+    piv_low = nwp.pivot(index="station_id", columns="model", values="low_kge")
+    issue = sorted(hydro_df["issued_at"].unique().tolist())[-1]
+    snap, target = _build_drought_snapshot(hydro_df, issue, 7, "ensemble_3fam_global")
+    assert target is not None
+    assert len(snap) == 30
+
+    for mode in ("drought", "regime", "gain", "low_kge"):
+        deck = build_benchmark_map_deck(
+            stations,
+            piv_kge,
+            selected_id=stations[0]["station_id"],
+            color_mode=mode,
+            drought_snapshot=snap,
+            allowed_levels=set(DROUGHT_LEVEL_ORDER),
+            piv_low_kge=piv_low,
+        )
+        station_layer = next(layer for layer in deck.layers if layer.id == "benchmark_stations")
+        assert len(station_layer.data) == 30

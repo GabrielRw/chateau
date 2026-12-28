@@ -473,3 +473,24 @@ def test_only_station_layer_is_pickable_on_map():
     for layer in deck.layers:
         if layer.id != "benchmark_stations":
             assert not layer.pickable, f"Layer {layer.id!r} must not be pickable"
+
+
+def test_vigieau_layer_fades_past_day_14():
+    from views.benchmark import build_benchmark_map_deck, load_benchmark_data, load_vigieau_zones
+
+    _, per_station, stations = load_benchmark_data()
+    piv_kge = per_station[per_station["weather_mode"] == "nwp"].pivot(
+        index="station_id", columns="model", values="kge"
+    )
+    zones = load_vigieau_zones()
+    assert zones is not None
+    deck_full = build_benchmark_map_deck(
+        stations, piv_kge, selected_id=stations[0]["station_id"], vigieau_zones=zones, vigieau_opacity=1.0
+    )
+    deck_faded = build_benchmark_map_deck(
+        stations, piv_kge, selected_id=stations[0]["station_id"], vigieau_zones=zones, vigieau_opacity=0.25
+    )
+    op_full = next(l.opacity for l in deck_full.layers if l.id == "vigieau_zones")
+    op_faded = next(l.opacity for l in deck_faded.layers if l.id == "vigieau_zones")
+    assert op_full == 1.0
+    assert op_faded == 0.25

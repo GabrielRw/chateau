@@ -253,8 +253,9 @@ def pinball_quantile_loss(
     y_p90: torch.Tensor,
     mask: torch.Tensor | None = None,
     q_mean: object | None = None,
+    bias_weight: float = 0.0,
 ) -> torch.Tensor:
-    """Mean pinball loss over (0.1, 0.5, 0.9) plus optional normalized linear L1 term."""
+    """Mean pinball loss over (0.1, 0.5, 0.9) plus optional normalized linear L1 and mass balance terms."""
     finite_mask = torch.isfinite(y_true)
     if mask is not None:
         valid = finite_mask & (mask > 0.5)
@@ -278,6 +279,17 @@ def pinball_quantile_loss(
         aux_l1 = (torch.abs(q_p50_norm - q_true_norm) * valid_f).sum() / denom
         loss = loss + 0.15 * aux_l1
 
+        if bias_weight > 0.0:
+            q_true_clip = torch.clamp(q_true_norm, max=15.0)
+            q_p50_clip = torch.clamp(q_p50_norm, max=15.0)
+            mean_true = (q_true_clip * valid_f).sum() / denom
+            mean_pred = (q_p50_clip * valid_f).sum() / denom
+            batch_mean_bias = torch.abs(mean_pred - mean_true)
+            aux_huber = (
+                F.smooth_l1_loss(q_p50_clip, q_true_clip, reduction="none", beta=0.5) * valid_f
+            ).sum() / denom
+            loss = loss + float(bias_weight) * (batch_mean_bias + 0.5 * aux_huber)
+
     return loss
 
 
@@ -291,24 +303,26 @@ class RegionalLSTMForecaster:
         dropout: float = 0.15,
         seq_len: int = 180,
         horizon: int = 14,
+        static_feature_names: Sequence[str] = STATIC_FEATURE_NAMES,
     ) -> None:
         self.hidden_size = int(hidden_size)
         self.num_layers = int(num_layers)
         self.dropout = float(dropout)
         self.seq_len = int(seq_len)
         self.horizon = int(horizon)
+        self.static_feature_names: tuple[str, ...] = tuple(static_feature_names)
 
         self.model = RegionalHydroLSTM(
             dyn_dim=len(DYNAMIC_COLS),
-            static_dim=len(STATIC_FEATURE_NAMES),
+            static_dim=len(self.static_feature_names),
             hidden_size=self.hidden_size,
             num_layers=self.num_layers,
             dropout=self.dropout,
         )
         self.dyn_mean = np.zeros(len(DYNAMIC_COLS), dtype=np.float64)
         self.dyn_std = np.ones(len(DYNAMIC_COLS), dtype=np.float64)
-        self.static_mean = np.zeros(len(STATIC_FEATURE_NAMES), dtype=np.float64)
-        self.static_std = np.ones(len(STATIC_FEATURE_NAMES), dtype=np.float64)
+        self.static_mean = np.zeros(len(self.static_feature_names), dtype=np.float64)
+        self.static_std = np.ones(len(self.static_feature_names), dtype=np.float64)
         self.conformal_margin = np.zeros(self.horizon, dtype=np.float64)
 
     @staticmethod
@@ -332,7 +346,7 @@ class RegionalLSTMForecaster:
         enc_dyn = np.empty((batch_size, seq_len, len(DYNAMIC_COLS)), dtype=np.float32)
         enc_y = np.empty((batch_size, seq_len), dtype=np.float32)
         enc_has_y = np.empty((batch_size, seq_len), dtype=np.float32)
-        static = np.empty((batch_size, len(STATIC_FEATURE_NAMES)), dtype=np.float32)
+        static = np.empty((batch_size, len(self.static_feature_names)), dtype=np.float32)
         dec_dyn = np.empty((batch_size, horizon, len(DYNAMIC_COLS)), dtype=np.float32)
         y_last = np.empty((batch_size,), dtype=np.float32)
         y_true = np.empty((batch_size, horizon), dtype=np.float32)
@@ -372,6 +386,7 @@ class RegionalLSTMForecaster:
         horizon: int,
         batch_size: int,
         dev: torch.device,
+        bias_weight: float = 0.0,
     ) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         self.model.eval()
         p10_list: list[np.ndarray] = []
@@ -398,7 +413,9 @@ class RegionalLSTMForecaster:
                 y_mask = y_mask.to(dev)
 
                 p10, p50, p90 = self.model(enc_dyn, enc_y, enc_has_y, static, dec_dyn, y_last)
-                loss = pinball_quantile_loss(y_true, p10, p50, p90, mask=y_mask, q_mean=1.0)
+                loss = pinball_quantile_loss(
+                    y_true, p10, p50, p90, mask=y_mask, q_mean=1.0, bias_weight=bias_weight
+                )
                 n_valid = float(y_mask.sum().item())
                 total_loss += float(loss.item()) * max(n_valid, 1.0)
                 total_valid += max(n_valid, 1.0)
@@ -434,6 +451,7 @@ class RegionalLSTMForecaster:
         epochs: int = 25,
         batch_size: int = 256,
         lr: float = 1.5e-3,
+        bias_weight: float = 0.0,
         device: str | None = None,
         seed: int = 42,
     ) -> dict:
@@ -486,7 +504,7 @@ class RegionalLSTMForecaster:
             has_y = np.isfinite(flow_vals) & (flow_vals >= 0.0)
             y_norm = np.where(has_y, to_log_norm(np.where(has_y, flow_vals, 0.0), q_mean), 0.0)
 
-            static_vec = extract_static_vector(meta)
+            static_vec = extract_static_vector(meta, feature_names=self.static_feature_names)
             train_row_mask = idx <= train_end_ts
             if np.any(train_row_mask):
                 train_dyn_chunks.append(dyn_arr[train_row_mask])
@@ -558,7 +576,7 @@ class RegionalLSTMForecaster:
 
         self.model = RegionalHydroLSTM(
             dyn_dim=len(DYNAMIC_COLS),
-            static_dim=len(STATIC_FEATURE_NAMES),
+            static_dim=len(self.static_feature_names),
             hidden_size=self.hidden_size,
             num_layers=self.num_layers,
             dropout=self.dropout,
@@ -593,7 +611,9 @@ class RegionalLSTMForecaster:
 
                 optimizer.zero_grad(set_to_none=True)
                 p10, p50, p90 = self.model(enc_dyn, enc_y, enc_has_y, static, dec_dyn, y_last)
-                loss = pinball_quantile_loss(y_true, p10, p50, p90, mask=y_mask, q_mean=1.0)
+                loss = pinball_quantile_loss(
+                    y_true, p10, p50, p90, mask=y_mask, q_mean=1.0, bias_weight=bias_weight
+                )
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
                 optimizer.step()
@@ -601,12 +621,16 @@ class RegionalLSTMForecaster:
             scheduler.step()
 
             if val_windows:
-                val_loss, _, _, _, _, _ = self._eval_windows(basin_data, val_windows, self.seq_len, self.horizon, bs, dev)
+                val_loss, _, _, _, _, _ = self._eval_windows(
+                    basin_data, val_windows, self.seq_len, self.horizon, bs, dev, bias_weight=bias_weight
+                )
                 if math.isfinite(val_loss) and val_loss < best_val_loss:
                     best_val_loss = val_loss
                     best_state = copy.deepcopy({k: v.detach().cpu() for k, v in self.model.state_dict().items()})
             else:
-                train_loss, _, _, _, _, _ = self._eval_windows(basin_data, train_windows, self.seq_len, self.horizon, bs, dev)
+                train_loss, _, _, _, _, _ = self._eval_windows(
+                    basin_data, train_windows, self.seq_len, self.horizon, bs, dev, bias_weight=bias_weight
+                )
                 if math.isfinite(train_loss) and train_loss < best_val_loss:
                     best_val_loss = train_loss
                     best_state = copy.deepcopy({k: v.detach().cpu() for k, v in self.model.state_dict().items()})
@@ -616,7 +640,7 @@ class RegionalLSTMForecaster:
 
         if val_windows:
             best_val_loss, vp10, _, vp90, vyt, vym = self._eval_windows(
-                basin_data, val_windows, self.seq_len, self.horizon, bs, dev
+                basin_data, val_windows, self.seq_len, self.horizon, bs, dev, bias_weight=bias_weight
             )
             self.conformal_margin = _conformal_margin_per_lead(vyt, vp10, vp90, vym, coverage=0.80)
         else:
@@ -680,7 +704,7 @@ class RegionalLSTMForecaster:
         obs_dyn_df = obs_dyn_df.loc[:, list(DYNAMIC_COLS)]
 
         q_mean = _resolve_q_mean(frame, meta)
-        static_z = self._standardize_static(extract_static_vector(meta))
+        static_z = self._standardize_static(extract_static_vector(meta, feature_names=self.static_feature_names))
 
         if "flow_m3s" in frame.columns:
             flow_series = frame["flow_m3s"].astype(np.float64)
@@ -788,7 +812,8 @@ class RegionalLSTMForecaster:
                 "seq_len": self.seq_len,
                 "horizon": self.horizon,
                 "dyn_dim": len(DYNAMIC_COLS),
-                "static_dim": len(STATIC_FEATURE_NAMES),
+                "static_dim": len(self.static_feature_names),
+                "static_feature_names": list(self.static_feature_names),
                 "dynamic_cols": list(DYNAMIC_COLS),
                 "log_eps": LOG_EPS,
             },
@@ -806,12 +831,14 @@ class RegionalLSTMForecaster:
         """Load a saved RegionalLSTMForecaster checkpoint."""
         payload = torch.load(Path(path), map_location="cpu", weights_only=True)
         cfg = payload["config"]
+        static_names = tuple(cfg.get("static_feature_names", STATIC_FEATURE_NAMES))
         obj = cls(
             hidden_size=int(cfg["hidden_size"]),
             num_layers=int(cfg["num_layers"]),
             dropout=float(cfg["dropout"]),
             seq_len=int(cfg["seq_len"]),
             horizon=int(cfg["horizon"]),
+            static_feature_names=static_names,
         )
         obj.model.load_state_dict(payload["state_dict"])
         obj.dyn_mean = np.asarray(payload["dyn_mean"], dtype=np.float64)

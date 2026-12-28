@@ -364,26 +364,26 @@ def _render_lead_day_skill(hydro_df: pd.DataFrame) -> None:
 
     model_domain = [MODEL_LABELS[m] for m in selected_models]
     dash_ranges = [[2, 3] if m in DETERMINISTIC_MODELS else [6, 3] for m in selected_models]
-    chart = (
-        alt.Chart(
-            alt.Data(
-                values=[
-                    {
-                        "lead_day": int(r["lead_day"]),
-                        "model": str(r["label"]),
-                        "value": float(r[value_col]),
-                    }
-                    for _, r in plot_df.iterrows()
-                ]
-            )
-        )
+    lead_brush = alt.selection_interval(encodings=["x"], name="lead_zoom")
+    lead_data = alt.Data(
+        values=[
+            {
+                "lead_day": int(r["lead_day"]),
+                "model": str(r["label"]),
+                "value": float(r[value_col]),
+            }
+            for _, r in plot_df.iterrows()
+        ]
+    )
+    main_chart = (
+        alt.Chart(lead_data)
         .mark_line(point=True, strokeWidth=2.3)
         .encode(
             x=alt.X(
                 "lead_day:Q",
                 title="Forecast lead day",
-                scale=alt.Scale(domain=[1, 14]),
-                axis=alt.Axis(values=list(range(1, 15)), format="d"),
+                scale=alt.Scale(domain=lead_brush),
+                axis=alt.Axis(format="d"),
             ),
             y=alt.Y(
                 "value:Q",
@@ -409,11 +409,46 @@ def _render_lead_day_skill(hydro_df: pd.DataFrame) -> None:
                 alt.Tooltip("value:Q", title=y_title, format=".3f"),
             ],
         )
-        .properties(height=300)
+        .properties(width="container", height=280)
     )
+    mini_chart = (
+        alt.Chart(lead_data)
+        .mark_line(strokeWidth=1.4, opacity=0.85)
+        .encode(
+            x=alt.X(
+                "lead_day:Q",
+                title="Drag to zoom lead days (double click to reset)",
+                scale=alt.Scale(domain=[1, 14]),
+                axis=alt.Axis(values=list(range(1, 15)), format="d"),
+            ),
+            y=alt.Y(
+                "value:Q",
+                title=None,
+                scale=alt.Scale(zero=not use_kge),
+                axis=alt.Axis(labels=False, ticks=False, grid=False),
+            ),
+            color=alt.Color(
+                "model:N",
+                scale=alt.Scale(
+                    domain=model_domain,
+                    range=[MODEL_COLORS[label] for label in model_domain],
+                ),
+                legend=None,
+            ),
+            strokeDash=alt.StrokeDash(
+                "model:N",
+                scale=alt.Scale(domain=model_domain, range=dash_ranges),
+                legend=None,
+            ),
+        )
+        .add_params(lead_brush)
+        .properties(width="container", height=55)
+    )
+    chart = alt.vconcat(main_chart, mini_chart, spacing=6).resolve_scale(y="independent")
     st.altair_chart(chart, width="stretch")
     st.caption(
-        "Median across 30 stations over the 2024-06-01 to 2025-11-30 archived NWP test windows."
+        "Median across 30 stations over the 2024-06-01 to 2025-11-30 archived NWP test windows. "
+        "Drag across the mini lead strip below to zoom into specific lead days; double click it to reset."
     )
 
 
@@ -584,26 +619,34 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
         st.info("No forecast values are available for the selected curves and window.")
         return
 
-    date_enc = alt.X(
+    brush = alt.selection_interval(encodings=["x"], name="hydro_zoom")
+    date_format = "%b %d" if chosen_window != all_label else "%b %Y"
+    detail_date_enc = alt.X(
         "target_date:T",
         title=None,
+        scale=alt.Scale(domain=brush),
+        axis=alt.Axis(format=date_format, tickCount=6),
+    )
+    overview_date_enc = alt.X(
+        "target_date:T",
+        title="Drag to zoom period (double click to reset)",
         scale=alt.Scale(type="utc"),
-        axis=alt.Axis(format="%b %d" if chosen_window != all_label else "%b %Y", tickCount=6),
+        axis=alt.Axis(format=date_format, tickCount=6),
     )
     flow_title = "River flow (m³/s)"
     color_enc = alt.Color(
         "series:N",
         scale=alt.Scale(domain=color_domain, range=color_range),
-        legend=alt.Legend(title=None, orient="top", symbolOpacity=1, labelLimit=200),
+        legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
     )
 
     layers: list[alt.Chart] = []
     if band_values:
         layers.append(
             alt.Chart(alt.Data(values=band_values))
-            .mark_area(opacity=0.22)
+            .mark_area(opacity=0.22, clip=True)
             .encode(
-                x=date_enc,
+                x=detail_date_enc,
                 y=alt.Y("p10:Q", title=flow_title, scale=alt.Scale(zero=False)),
                 y2="p90:Q",
                 color=color_enc,
@@ -612,9 +655,9 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
     if line_rows:
         layers.append(
             alt.Chart(alt.Data(values=line_rows))
-            .mark_line(strokeWidth=2.2)
+            .mark_line(strokeWidth=2.2, clip=True)
             .encode(
-                x=date_enc,
+                x=detail_date_enc,
                 y=alt.Y("flow:Q", title=flow_title, scale=alt.Scale(zero=False)),
                 color=color_enc,
                 strokeDash=alt.StrokeDash(
@@ -630,8 +673,61 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
             )
         )
 
-    chart = (layers[0] if len(layers) == 1 else layers[0] + layers[1]).properties(height=320)
+    detail_chart = (layers[0] if len(layers) == 1 else layers[0] + layers[1]).properties(
+        width="container", height=300
+    )
+    if line_rows:
+        overview_chart = (
+            alt.Chart(alt.Data(values=line_rows))
+            .mark_line(strokeWidth=1.4, opacity=0.85)
+            .encode(
+                x=overview_date_enc,
+                y=alt.Y(
+                    "flow:Q",
+                    title=None,
+                    scale=alt.Scale(zero=False),
+                    axis=alt.Axis(labels=False, ticks=False, grid=False),
+                ),
+                color=alt.Color(
+                    "series:N",
+                    scale=alt.Scale(domain=line_domain, range=line_colors),
+                    legend=None,
+                ),
+            )
+            .add_params(brush)
+            .properties(width="container", height=62)
+        )
+        chart: alt.TopLevelMixin = alt.vconcat(detail_chart, overview_chart, spacing=6).resolve_scale(
+            y="independent"
+        )
+    else:
+        overview_chart = (
+            alt.Chart(alt.Data(values=band_values))
+            .mark_area(opacity=0.35)
+            .encode(
+                x=overview_date_enc,
+                y=alt.Y(
+                    "p10:Q",
+                    title=None,
+                    scale=alt.Scale(zero=False),
+                    axis=alt.Axis(labels=False, ticks=False, grid=False),
+                ),
+                y2="p90:Q",
+                color=alt.Color(
+                    "series:N",
+                    scale=alt.Scale(domain=color_domain, range=color_range),
+                    legend=None,
+                ),
+            )
+            .add_params(brush)
+            .properties(width="container", height=62)
+        )
+        chart = alt.vconcat(detail_chart, overview_chart, spacing=6).resolve_scale(
+            y="independent"
+        )
+
     st.altair_chart(chart, width="stretch")
+    st.caption("Drag across the mini timeline below the chart to zoom into any period; double click it to reset.")
 
     metric_parts: list[str] = []
     for m in selected_models:
@@ -669,6 +765,68 @@ def _head_to_head(df: pd.DataFrame, baseline: str) -> list[tuple[str, int, int]]
         losses = int((valid[model] <= valid[baseline]).sum())
         results.append((model, wins, losses))
     return results
+
+
+def _where_each_model_wins(
+    mode_df: pd.DataFrame,
+    overall: dict[str, dict[str, Any]],
+    by_regime: dict[str, dict[str, dict[str, Any]]],
+) -> pd.DataFrame:
+    """Summarize station wins, regime wins, and #1 overall median metrics per model."""
+    piv = mode_df.pivot(index="station_id", columns="model", values="kge")
+    available = [m for m in MODEL_ORDER if m in piv.columns]
+    station_win_counts: dict[str, int] = {m: 0 for m in MODEL_ORDER}
+    if available:
+        for _, row in piv[available].iterrows():
+            valid = row.dropna()
+            if not valid.empty:
+                winner = str(valid.idxmax())
+                station_win_counts[winner] += 1
+
+    regime_wins: dict[str, list[str]] = {m: [] for m in MODEL_ORDER}
+    for regime_key, regime_name in REGIME_LABELS.items():
+        stats_map = by_regime.get(regime_key, {})
+        cands = [m for m in MODEL_ORDER if m in stats_map and stats_map[m].get("kge_median") is not None]
+        if cands:
+            best_m = max(cands, key=lambda m: float(stats_map[m]["kge_median"]))
+            regime_wins[best_m].append(regime_name)
+
+    metric_specs: list[tuple[str, str, bool]] = [
+        ("kge_median", "KGE", True),
+        ("nse_median", "NSE", True),
+        ("log_nse_median", "log NSE", True),
+        ("mae_median", "MAE", False),
+        ("crps_median", "CRPS", False),
+        ("peak_timing_mae_days_median", "Peak timing", False),
+        ("low_kge_median", "Low KGE", True),
+        ("high_kge_median", "High KGE", True),
+    ]
+    metric_wins: dict[str, list[str]] = {m: [] for m in MODEL_ORDER}
+    for field, label, higher_is_better in metric_specs:
+        cands = [m for m in MODEL_ORDER if m in overall and overall[m].get(field) is not None]
+        if not cands:
+            continue
+        best_val = (
+            max(float(overall[m][field]) for m in cands)
+            if higher_is_better
+            else min(float(overall[m][field]) for m in cands)
+        )
+        for m in cands:
+            if abs(float(overall[m][field]) - best_val) < 1e-12:
+                metric_wins[m].append(label)
+
+    rows = []
+    total_stations = len(piv)
+    for m in MODEL_ORDER:
+        rows.append(
+            {
+                "Model": MODEL_LABELS[m],
+                "Best on stations": f"{station_win_counts[m]}/{total_stations}",
+                "Regimes won": ", ".join(regime_wins[m]) if regime_wins[m] else "None",
+                "Leading metrics": ", ".join(metric_wins[m]) if metric_wins[m] else "None",
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 def _gr6j_wins_over_model(
@@ -880,7 +1038,12 @@ def RenderBenchmark() -> None:
             if hydro_df is not None:
                 _render_lead_day_skill(hydro_df)
 
-        st.subheader("Where GR6J wins and methodological caveats", anchor=False)
+        st.subheader("Where each model wins and methodological caveats", anchor=False)
+        st.dataframe(
+            _where_each_model_wins(mode_df, overall, summary["by_regime"][mode]),
+            hide_index=True,
+            width="stretch",
+        )
         left, right = st.columns(2)
         with left:
             st.markdown("**Head to head wins on station KGE vs open loop GR6J**")

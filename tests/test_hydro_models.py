@@ -499,3 +499,52 @@ def test_quantile_ensemble_global_and_per_regime():
     preds_r = ens_r.predict([good, noisy, specialist], q_means, regimes=regimes)
     assert np.all(preds_r["p10"] <= preds_r["p50"])
     assert np.all(preds_r["p50"] <= preds_r["p90"])
+
+
+def test_lora_linear_and_inject_lora():
+    import torch
+    import torch.nn as nn
+
+    from model.hydro import LoRALinear, inject_lora
+
+    class TinyBlock(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.wQKV = nn.Linear(8, 24, bias=False)
+            self.wO = nn.Linear(8, 8, bias=False)
+            self.other = nn.Linear(8, 4, bias=True)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            qkv = self.wQKV(x)[..., :8]
+            return self.other(self.wO(qkv))
+
+    class TinyModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.transformer = TinyBlock()
+
+    torch.manual_seed(0)
+    model = TinyModel()
+    x = torch.randn(2, 5, 8)
+    with torch.no_grad():
+        y_before = model.transformer(x).clone()
+
+    trainable, total = inject_lora(model, rank=2, alpha=4.0, dropout=0.0)
+    assert isinstance(model.transformer.wQKV, LoRALinear)
+    assert isinstance(model.transformer.wO, LoRALinear)
+    assert isinstance(model.transformer.other, nn.Linear)
+    assert 0 < trainable < total
+
+    # Zero initialized lora_b preserves exact initial forward output.
+    with torch.no_grad():
+        y_after = model.transformer(x)
+    assert torch.allclose(y_before, y_after, atol=1e-6)
+
+    # Gradients flow only into LoRA parameters, never base weights.
+    loss = model.transformer(x).sum()
+    loss.backward()
+    assert model.transformer.wQKV.base.weight.grad is None
+    assert model.transformer.wO.base.weight.grad is None
+    assert model.transformer.other.weight.grad is None
+    assert model.transformer.wQKV.lora_b.grad is not None
+    assert model.transformer.wO.lora_b.grad is not None

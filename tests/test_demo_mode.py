@@ -431,3 +431,30 @@ def test_cross_country_eval_results_valid():
         assert fr_base.get("kge") is not None, (key, "missing france_only_baseline")
     off = (cc["de"].get("official_camels_de_baselines") or {})
     assert "camels_de_lstm" in off and "camels_de_hbv" in off
+
+
+def test_eu_live_stations_and_forecasts_present():
+    repo_root = Path(__file__).resolve().parents[1]
+    eu_st_path = repo_root / "benchmark" / "multi_basin" / "stations_eu.json"
+    eu_fcst_path = repo_root / "benchmark" / "multi_basin" / "results" / "live_forecasts_eu_latest.json.gz"
+    eu_ckpt_path = repo_root / "benchmark" / "multi_basin" / "artifacts" / "regional_lstm_eu.pt.gz"
+    assert eu_st_path.is_file()
+    assert eu_fcst_path.is_file()
+    assert eu_ckpt_path.is_file()
+
+    eu_st = json.loads(eu_st_path.read_text(encoding="utf-8"))
+    countries = {s.get("country") for s in eu_st}
+    assert {"UK", "DE"}.issubset(countries)
+
+    import gzip
+
+    eu_fcst = json.loads(gzip.decompress(eu_fcst_path.read_bytes()).decode("utf-8"))
+    cov = eu_fcst.get("coverage") or {}
+    assert int(cov.get("uk") or 0) >= 15
+    assert int(cov.get("de") or 0) >= 15
+
+    # Total artifacts size must stay under 5 MB
+    total_bytes = sum(
+        p.stat().st_size for p in (repo_root / "benchmark" / "multi_basin" / "artifacts").iterdir() if p.is_file()
+    )
+    assert total_bytes < 5_000_000, f"artifacts dir too large: {total_bytes} bytes"

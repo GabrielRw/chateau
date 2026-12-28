@@ -7,6 +7,8 @@ model.hydro.features.
 from __future__ import annotations
 
 import copy
+import gzip
+import io
 import math
 import random
 from pathlib import Path
@@ -828,8 +830,13 @@ class RegionalLSTMForecaster:
 
     @classmethod
     def load(cls, path: str | Path) -> RegionalLSTMForecaster:
-        """Load a saved RegionalLSTMForecaster checkpoint."""
-        payload = torch.load(Path(path), map_location="cpu", weights_only=True)
+        """Load a saved RegionalLSTMForecaster checkpoint (.pt or .pt.gz, fp32 or fp16)."""
+        ckpt_path = Path(path)
+        if ckpt_path.suffix == ".gz":
+            raw = gzip.decompress(ckpt_path.read_bytes())
+            payload = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
+        else:
+            payload = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         cfg = payload["config"]
         static_names = tuple(cfg.get("static_feature_names", STATIC_FEATURE_NAMES))
         obj = cls(
@@ -840,7 +847,11 @@ class RegionalLSTMForecaster:
             horizon=int(cfg["horizon"]),
             static_feature_names=static_names,
         )
-        obj.model.load_state_dict(payload["state_dict"])
+        state_dict = {
+            k: (v.float() if torch.is_tensor(v) and v.dtype in (torch.float16, torch.bfloat16) else v)
+            for k, v in payload["state_dict"].items()
+        }
+        obj.model.load_state_dict(state_dict)
         obj.dyn_mean = np.asarray(payload["dyn_mean"], dtype=np.float64)
         obj.dyn_std = np.asarray(payload["dyn_std"], dtype=np.float64)
         obj.static_mean = np.asarray(payload["static_mean"], dtype=np.float64)

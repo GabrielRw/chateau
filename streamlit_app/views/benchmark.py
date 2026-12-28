@@ -430,6 +430,7 @@ def build_benchmark_map_deck(
     allowed_levels: set[str] | None = None,
     piv_low_kge: pd.DataFrame | None = None,
     vigieau_zones: dict[str, Any] | None = None,
+    vigieau_opacity: float = 1.0,
     threshold_mode: str = "annual",
 ) -> pdk.Deck:
     """Build a PyDeck France map colored by regime, drought status, KGE gain, or low flow KGE."""
@@ -687,6 +688,7 @@ def build_benchmark_map_deck(
                 get_line_width=1.0,
                 line_width_min_pixels=0.8,
                 line_width_max_pixels=1.6,
+                opacity=float(vigieau_opacity),
                 pickable=False,
             )
         )
@@ -2993,7 +2995,7 @@ def RenderBenchmark() -> None:
 
                     if use_live_source and vigieau_zones is not None:
                         show_vigieau_zones = st.checkbox(
-                            "Zones d'alerte VigiEau (arrêtés actifs)",
+                            "Zones d'alerte VigiEau (arrêtés d'aujourd'hui)",
                             value=True,
                             key="live_show_vigieau_zones",
                         )
@@ -3200,6 +3202,7 @@ def RenderBenchmark() -> None:
                     if (use_live_source and color_mode == "drought" and show_vigieau_zones)
                     else None
                 ),
+                vigieau_opacity=0.25 if (use_live_source and chosen_lead_map > 14) else 1.0,
                 threshold_mode=threshold_mode,
             )
             map_event = st.pydeck_chart(

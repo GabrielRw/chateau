@@ -417,3 +417,24 @@ def test_extract_seas5_weather_scenarios_and_tail_fill():
     assert p.shape == (51, 14) and t.shape == (51, 14)
     assert np.all(np.isfinite(p)) and np.all(np.isfinite(t))
     assert np.allclose(p, 3.0) and np.allclose(t, 7.5)
+
+
+def test_empirical_drought_probs_and_day15_spread():
+    from benchmark.multi_basin.seasonal_90d import _empirical_drought_probs
+
+    # 10 members across the 5 classes: 2 crise, 2 ar, 1 al, 2 vig, 3 bon -> [30, 20, 10, 20, 20]
+    members = np.array([[0.5], [1.0], [1.5], [2.0], [2.5], [3.5], [4.0], [5.0], [6.0], [7.0]])
+    res = _empirical_drought_probs(members, [(1.0, 2.0, 3.0, 4.0)])
+    assert res == [[30, 20, 10, 20, 20]]
+    assert sum(res[0]) == 100
+
+    # Verify live 90d snapshot contains empirical probs for days 15..90
+    import gzip
+
+    path = REPO_ROOT / "benchmark" / "multi_basin" / "results" / "live_forecasts_90d.json.gz"
+    payload = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+    has_emp = sum(1 for r in payload["stations"].values() if r.get("probs_seasonal"))
+    assert has_emp >= 600
+    sample = next(r for r in payload["stations"].values() if r.get("probs_seasonal"))
+    assert len(sample["probs_seasonal"]) == 76
+    assert sum(sample["probs_seasonal"][0]) == 100

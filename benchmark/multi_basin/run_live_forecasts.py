@@ -75,7 +75,7 @@ def _get_json_with_retry(
     params: dict[str, Any] | None = None,
     *,
     timeout: int = 45,
-    retries: int = 3,
+    retries: int = 5,
     backoff: float = 2.0,
 ) -> Any:
     last_exc: Exception | None = None
@@ -84,7 +84,7 @@ def _get_json_with_retry(
             resp = requests.get(url, params=params, timeout=timeout)
             if resp.status_code == 429:
                 if attempt < retries:
-                    time.sleep(backoff * attempt * 2.0)
+                    time.sleep(4.0 * attempt * attempt)
                     continue
             resp.raise_for_status()
             return resp.json()
@@ -310,7 +310,7 @@ def _fetch_archive_points(
     issued_at: date,
     *,
     history_days: int = HISTORY_WEATHER_DAYS,
-    batch_size: int = 15,
+    batch_size: int = 6,
     delay_s: float = 2.0,
 ) -> dict[tuple[float, float], pd.DataFrame]:
     archive_start = issued_at - timedelta(days=history_days)
@@ -333,7 +333,7 @@ def _fetch_archive_points(
                     "timezone": "UTC",
                 },
                 timeout=60,
-                retries=4,
+                retries=5,
                 backoff=3.0,
             )
             items = _normalize_batch_payload(raw, len(chunk))
@@ -621,7 +621,7 @@ def run_live_pipeline(
         f"({len(bench_pts)} exact benchmark + {len(grid_pts_set)} 0.75 deg grid cells)...",
         flush=True,
     )
-    arch_pt_map = _fetch_archive_points(all_arch_pts, issued_at, batch_size=15, delay_s=2.0)
+    arch_pt_map = _fetch_archive_points(all_arch_pts, issued_at, batch_size=6, delay_s=2.0)
 
     weather_map: dict[str, pd.DataFrame] = {}
     for s in stations:

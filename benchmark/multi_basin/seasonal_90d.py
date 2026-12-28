@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 import requests
 import torch
+from scipy.stats import norm
 
 from model.hydro.features import (
     EMA_SPANS,
@@ -513,27 +514,43 @@ def _prepare_station_esp_inputs(
         out_nwp = model.predict(frame, dict(meta), [issued_at], horizon=nwp_days, weather_mode="nwp", device="cpu")
         p10_nwp, p50_nwp, p90_nwp = out_nwp["p10"][0], out_nwp["p50"][0], out_nwp["p90"][0]
 
-    # Build initial 180d encoder state ending at day 14 (shift forward by 14 days, fill days 1..14 with p50_nwp)
-    y_nwp_log = to_log_norm(np.maximum(p50_nwp, 0.0), q_mean).astype(np.float32)
+    # Build initial 180d encoder state ending at day 14 with deterministic quantile seeding
+    # across the NWP p10..p50..p90 interval so Day 15 inherits Day 14 uncertainty (no pinch).
+    p10_arr = np.maximum(np.asarray(p10_nwp, dtype=np.float64), 0.0)
+    p50_arr = np.maximum(np.asarray(p50_nwp, dtype=np.float64), 0.0)
+    p90_arr = np.maximum(np.asarray(p90_nwp, dtype=np.float64), p50_arr)
+    y_nwp_log = to_log_norm(p50_arr, q_mean).astype(np.float64)
+    log_p10 = to_log_norm(np.minimum(p10_arr, p50_arr), q_mean).astype(np.float64)
+    log_p90 = to_log_norm(p90_arr, q_mean).astype(np.float64)
+    sigma_log = np.maximum((log_p90 - log_p10) / (2.0 * 1.2815515655446004), 0.0)
+
+    # Fixed coprime permutation decorrelates initial state quantile from SEAS5 member index.
+    step_p = 17 if n_y > 17 and math.gcd(17, n_y) == 1 else (3 if n_y > 3 and math.gcd(3, n_y) == 1 else 1)
+    ranks = np.array([(((m * step_p) % n_y) + 0.5) / n_y for m in range(n_y)], dtype=np.float64)
+    z_offsets = np.clip(norm.ppf(ranks), -2.2, 2.2)  # (n_y,)
+
     full_dyn_past_nwp = np.concatenate([past_raw, nwp_raw], axis=0)  # (seq_len + 14, dyn_dim)
     dyn_z_0 = model._standardize_dyn(full_dyn_past_nwp[nwp_days:])  # (seq_len, dyn_dim)
-    y_0 = np.concatenate([y_past[nwp_days:], y_nwp_log], axis=0).astype(np.float32)
+    y_0_base = np.concatenate([y_past[nwp_days:], y_nwp_log.astype(np.float32)], axis=0)
+    y_0_members = np.repeat(y_0_base[None, :], n_y, axis=0).astype(np.float32)
+    y_0_members[:, -nwp_days:] = (y_nwp_log[None, :] + z_offsets[:, None] * sigma_log[None, :]).astype(np.float32)
     has_0 = np.concatenate([has_y_past[nwp_days:].astype(np.float32), np.ones(nwp_days, dtype=np.float32)], axis=0)
 
-    esp_z = model._standardize_dyn(esp_raw)  # (n_y, n_ar_steps*14, dyn_dim)
+    esp_z = model._standardize_dyn(esp_raw)  # (n_members, n_ar_steps*14, dyn_dim)
     esp_dec_z = _mask_upstream_features(esp_z)
 
     return {
         "q_mean": float(q_mean),
         "static_z": static_z,
         "dyn_z_0": dyn_z_0,
-        "y_0": y_0,
+        "y_0": y_0_base,
+        "y_0_members": y_0_members,
         "has_0": has_0,
         "esp_z": esp_z,
         "esp_dec_z": esp_dec_z,
-        "p10_nwp": np.asarray(p10_nwp, dtype=np.float64),
-        "p50_nwp": np.asarray(p50_nwp, dtype=np.float64),
-        "p90_nwp": np.asarray(p90_nwp, dtype=np.float64),
+        "p10_nwp": p10_arr,
+        "p50_nwp": p50_arr,
+        "p90_nwp": p90_arr,
         "n_ar_steps": n_ar_steps,
         "n_y": n_y,
     }
@@ -582,7 +599,8 @@ def rollout_90d_esp_batch(
         r0 = si * n_y
         r1 = r0 + n_y
         enc_dyn[r0:r1] = item["dyn_z_0"][None, :, :]
-        enc_y[r0:r1] = item["y_0"][None, :]
+        y_mem = item.get("y_0_members")
+        enc_y[r0:r1] = y_mem if y_mem is not None else item["y_0"][None, :]
         enc_has[r0:r1] = item["has_0"][None, :]
         static[r0:r1] = item["static_z"][None, :]
         esp_z_all[r0:r1] = item["esp_z"]
@@ -629,6 +647,63 @@ def rollout_90d_esp_batch(
     return results
 
 
+def _empirical_drought_probs(
+    members_q: np.ndarray,
+    thresholds_by_day: Sequence[tuple[float, float, float, float] | None],
+) -> list[list[int]]:
+    """Compute exact empirical 5 class PREMHYCE integer percentages [Bon, Vig, Al, AR, Cr]."""
+    n_days = members_q.shape[1]
+    out: list[list[int]] = []
+    for d in range(n_days):
+        th = thresholds_by_day[d] if d < len(thresholds_by_day) else None
+        vals = members_q[:, d]
+        vals = vals[np.isfinite(vals)]
+        if th is None or vals.size == 0:
+            out.append([0, 0, 0, 0, 0])
+            continue
+        q05, q10, q15, q25 = th
+        n = float(vals.size)
+        cr = int(np.sum(vals <= q05))
+        ar = int(np.sum((vals > q05) & (vals <= q10)))
+        al = int(np.sum((vals > q10) & (vals <= q15)))
+        vg = int(np.sum((vals > q15) & (vals <= q25)))
+        bn = int(np.sum(vals > q25))
+        raw = [100.0 * x / n for x in (bn, vg, al, ar, cr)]
+        floored = [int(math.floor(x)) for x in raw]
+        rem = 100 - sum(floored)
+        if rem > 0:
+            order = sorted(range(5), key=lambda i: raw[i] - floored[i], reverse=True)
+            for k in order[:rem]:
+                floored[k] += 1
+        out.append(floored)
+    return out
+
+
+def _station_thresholds_for_dates(
+    meta: Mapping[str, Any],
+    esp_dates: Sequence[str],
+    mode: str,
+) -> list[tuple[float, float, float, float] | None]:
+    out: list[tuple[float, float, float, float] | None] = []
+    if mode == "seasonal":
+        mq = meta.get("monthly_q") or {}
+        for d_str in esp_dates:
+            m_key = str(int(str(d_str).split("-")[1]))
+            mv = mq.get(m_key)
+            if mv and len(mv) >= 4:
+                out.append((float(mv[0]), float(mv[1]), float(mv[2]), float(mv[3])))
+            else:
+                out.append(None)
+    else:
+        keys = ("q05_train", "q10_train", "q15_train", "q25_train")
+        if all(meta.get(k) is not None for k in keys):
+            th = (float(meta["q05_train"]), float(meta["q10_train"]), float(meta["q15_train"]), float(meta["q25_train"]))
+            out = [th] * len(esp_dates)
+        else:
+            out = [None] * len(esp_dates)
+    return out
+
+
 def _round_list(arr: np.ndarray, ndigits: int = 3) -> list[float | None]:
     out: list[float | None] = []
     for x in arr:
@@ -669,6 +744,12 @@ def run_live_seasonal_90d(
     weather_source = "ecmwf_seas5" if seas5_grid is not None else "esp_11yr"
     n_members = int(seas5_grid["n_members"]) if seas5_grid is not None else len(ESP_YEARS)
 
+    forecast_dates = [
+        (issued_at + timedelta(days=k)).isoformat() for k in range(1, HORIZON_90D + 1)
+    ]
+    esp_dates = forecast_dates[NWP_DAYS:]
+    meta_by_id = {str(s["station_id"]): s for s in stations}
+
     stations_out: dict[str, Any] = {}
     pending: list[tuple[str, dict[str, Any]]] = []
 
@@ -677,11 +758,19 @@ def run_live_seasonal_90d(
             return
         rollouts = rollout_90d_esp_batch(lstm, chunk, device=device, batch_size=512)
         for sid, res in rollouts.items():
-            stations_out[sid] = {
+            smeta = meta_by_id.get(sid, {})
+            th_seas = _station_thresholds_for_dates(smeta, esp_dates, "seasonal")
+            th_ann = _station_thresholds_for_dates(smeta, esp_dates, "annual")
+            entry: dict[str, Any] = {
                 "p10": _round_list(res["p10"], 2),
                 "p50": _round_list(res["p50"], 2),
                 "p90": _round_list(res["p90"], 2),
             }
+            if any(t is not None for t in th_seas):
+                entry["probs_seasonal"] = _empirical_drought_probs(res["members"], th_seas)
+            if any(t is not None for t in th_ann):
+                entry["probs_annual"] = _empirical_drought_probs(res["members"], th_ann)
+            stations_out[sid] = entry
 
     for meta in stations:
         sid = str(meta["station_id"])
@@ -699,9 +788,6 @@ def run_live_seasonal_90d(
             pending.clear()
     _flush_chunk(pending)
 
-    forecast_dates = [
-        (issued_at + timedelta(days=k)).isoformat() for k in range(1, HORIZON_90D + 1)
-    ]
     payload = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "issued_at": issued_at.isoformat(),

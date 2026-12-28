@@ -30,6 +30,7 @@ MODEL_ORDER = [
     "timestral_28m_adapted",
     "timestral_28m_seq_more_win_no_noise",
     "regional_lstm",
+    "regional_lstm_200",
     "hybrid_gr6j_residual",
     "ensemble_3fam_global",
 ]
@@ -41,6 +42,7 @@ MODEL_LABELS = {
     "timestral_28m_adapted": "Timestral adapt.",
     "timestral_28m_seq_more_win_no_noise": "Timestral Seq",
     "regional_lstm": "Regional LSTM",
+    "regional_lstm_200": "Regional LSTM 200",
     "hybrid_gr6j_residual": "Hybrid GR6J",
     "ensemble_3fam_global": "Quantile Ensemble",
 }
@@ -52,6 +54,7 @@ MODEL_COLORS = {
     "Timestral adapt.": "#0284C7",
     "Timestral Seq": "#06B6D4",
     "Regional LSTM": "#22C55E",
+    "Regional LSTM 200": "#10B981",
     "Hybrid GR6J": "#F59E0B",
     "Quantile Ensemble": "#A855F7",
 }
@@ -483,9 +486,21 @@ def build_benchmark_map_deck(
             )
             if allowed_levels is not None and level not in allowed_levels:
                 continue
-            probs = compute_drought_probabilities(
-                flow_val, p10_val, p90_val, s, target_date=td_str, threshold_mode=threshold_mode
-            )
+            emp_key = "emp_probs_seasonal" if threshold_mode == "seasonal" else "emp_probs_annual"
+            emp_list = snap.get(emp_key)
+            if isinstance(emp_list, list) and len(emp_list) == 5 and sum(emp_list) > 0:
+                total_p = float(sum(emp_list))
+                probs = {
+                    DROUGHT_LEVEL_ORDER[k]: float(emp_list[k]) / total_p
+                    for k in range(5)
+                    if emp_list[k] > 0
+                }
+                prob_source_note = " · empirical"
+            else:
+                probs = compute_drought_probabilities(
+                    flow_val, p10_val, p90_val, s, target_date=td_str, threshold_mode=threshold_mode
+                )
+                prob_source_note = ""
             prob_items = [
                 f"{lvl} {probs[lvl] * 100:.0f}%"
                 for lvl in DROUGHT_LEVEL_ORDER
@@ -532,7 +547,9 @@ def build_benchmark_map_deck(
             dot_color = DROUGHT_RGB.get(level, DROUGHT_RGB["No data"])
             zs_tag = " · zero shot" if not s.get("is_benchmark_30", True) else ""
             tooltip_line1 = f"Status: {level} · {rlabel} ({sid}){zs_tag}"
-            tooltip_line2 = f"Risk split: {' · '.join(prob_items)}" if prob_items else ""
+            tooltip_line2 = (
+                f"Risk split: {' · '.join(prob_items)}{prob_source_note}" if prob_items else ""
+            )
             tooltip_line3 = f"Forecast: {flow_txt}{band_txt}"
             tooltip_line4 = f"{obs_line} · Q25{q_lbl}={q25_txt}, Q05{q_lbl}={q05_txt}"
             if snap.get("is_live"):
@@ -1162,7 +1179,7 @@ def _build_live_drought_snapshot(
         flow_val = p50_list[idx] if idx < len(p50_list) else None
         p10_val = p10_list[idx] if idx < len(p10_list) else None
         p90_val = p90_list[idx] if idx < len(p90_list) else None
-        snap[str(sid)] = {
+        snap_entry: dict[str, Any] = {
             "flow": float(flow_val) if flow_val is not None else None,
             "p10": float(p10_val) if p10_val is not None else None,
             "p90": float(p90_val) if p90_val is not None else None,
@@ -1174,6 +1191,15 @@ def _build_live_drought_snapshot(
             "vigieau_level": vig.get("level"),
             "vigieau_zone": vig.get("zone"),
         }
+        if use_90d:
+            esp_idx = idx - 14
+            ps = rec90.get("probs_seasonal") or []
+            pa = rec90.get("probs_annual") or []
+            if 0 <= esp_idx < len(ps):
+                snap_entry["emp_probs_seasonal"] = ps[esp_idx]
+            if 0 <= esp_idx < len(pa):
+                snap_entry["emp_probs_annual"] = pa[esp_idx]
+        snap[str(sid)] = snap_entry
     return snap, target_date
 
 

@@ -498,6 +498,21 @@ def test_extra_backtest_120_stations_render():
     assert int(extra.get("total_stations") or 0) == 120
     assert extra_path.stat().st_size < 1_000_000
 
+    from views.benchmark import _build_extra_backtest_snapshot, classify_drought_level, load_benchmark_data
+
+    _, _, bench30 = load_benchmark_data()
+    all_meta = {s["station_id"]: s for s in list(bench30) + list(extra.get("stations_meta") or [])}
+    snap, td_txt = _build_extra_backtest_snapshot(extra, extra["fr_issue_dates"][-1], 7)
+    assert td_txt
+    colored = sum(
+        1
+        for sid, rec in snap.items()
+        if rec.get("flow") is not None
+        and sid in all_meta
+        and classify_drought_level(rec["flow"], all_meta[sid], target_date=rec.get("target_date")) != "No data"
+    )
+    assert colored >= 115, f"Only {colored}/120 backtest stations classified with valid flow and drought color"
+
     meta_list = extra.get("stations_meta") or []
     sample_ids = [
         next(m["station_id"] for m in meta_list if m.get("country") == "FR"),

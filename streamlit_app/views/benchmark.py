@@ -901,6 +901,7 @@ def _build_extra_backtest_snapshot(
         if not target_txt and target_iss == chosen_issue:
             target_txt = str(td_arr[pick_i])
         snap[sid] = {
+            "flow": p50_arr[pick_i],
             "p10": p10_arr[pick_i],
             "p50": p50_arr[pick_i],
             "p90": p90_arr[pick_i],

@@ -2751,6 +2751,13 @@ def _render_station_hydrograph(
     )
     use_log = y_scale_label == "Log"
 
+    if chosen_window == all_label:
+        st.caption(
+            "Stitched view: every point is a 14 day forecast, with faint vertical dashed lines "
+            "marking each 14 day re issue origin. Hover any point for its issue date and lead day, "
+            "or pick a single date above."
+        )
+
     r1c1, r1c2, r1c3, r1c4, r1c5 = st.columns(5)
     show_obs = r1c1.checkbox("Observed", value=True, key="hydro_show_observed")
     show_ens = r1c2.checkbox("Quantile Ensemble", value=True, key="hydro_show_ensemble_3fam_global")
@@ -2876,12 +2883,31 @@ def _render_station_hydrograph(
     line_rows: list[dict[str, Any]] = []
     for _, r in view_df.iterrows():
         td = str(r["target_date"])
+        iss = str(r["issued_at"])
+        lead_num = int((pd.Timestamp(td) - pd.Timestamp(iss)).days)
+        lead_lbl = f"+{lead_num}d"
         if show_obs and pd.notna(r["observed"]):
-            line_rows.append({"target_date": td, "flow": _safe_flow(float(r["observed"])), "series": obs_label})
+            line_rows.append(
+                {
+                    "target_date": td,
+                    "issued_at": iss,
+                    "lead_day": lead_lbl,
+                    "flow": _safe_flow(float(r["observed"])),
+                    "series": obs_label,
+                }
+            )
         for m in selected_models:
             col = f"{m}_p50"
             if col in view_df.columns and pd.notna(r[col]):
-                line_rows.append({"target_date": td, "flow": _safe_flow(float(r[col])), "series": MODEL_LABELS[m]})
+                line_rows.append(
+                    {
+                        "target_date": td,
+                        "issued_at": iss,
+                        "lead_day": lead_lbl,
+                        "flow": _safe_flow(float(r[col])),
+                        "series": MODEL_LABELS[m],
+                    }
+                )
 
     if not band_values and not line_rows:
         st.info("No forecast values are available for the selected curves and window.")
@@ -2956,7 +2982,31 @@ def _render_station_hydrograph(
                     alt.Tooltip("target_date:T", title="Date"),
                     alt.Tooltip("series:N", title="Series"),
                     alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+                    alt.Tooltip("issued_at:N", title="Issued"),
+                    alt.Tooltip("lead_day:N", title="Lead"),
                 ],
+            )
+        )
+
+    issue_rule_rows = [
+        {"target_date": d, "issued_at": d}
+        for d in sorted(view_df["issued_at"].astype(str).unique().tolist())
+    ]
+    if issue_rule_rows:
+        is_all = chosen_window == all_label
+        layers.append(
+            alt.Chart(alt.Data(values=issue_rule_rows))
+            .transform_filter(brush)
+            .mark_rule(
+                color="#94A3B8",
+                strokeDash=[3, 3],
+                strokeWidth=0.9 if is_all else 1.5,
+                opacity=0.42 if is_all else 0.85,
+                clip=True,
+            )
+            .encode(
+                x=detail_date_enc,
+                tooltip=[alt.Tooltip("issued_at:N", title="Forecast issued")],
             )
         )
 

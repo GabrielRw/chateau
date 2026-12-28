@@ -21,6 +21,12 @@
 
 > Originally forked from [kacigaya/mistral-hackathon](https://github.com/kacigaya/mistral-hackathon) (base commit `2692f39`, built on 5 December 2026), Chat'eau has evolved into a standalone, zero secret, open hydrological forecasting platform and reproducible multi model benchmark for metropolitan France.
 
+<p align="center">
+  <img src="docs/screenshots/france-map-live.png" alt="Live global map of 654 French river gauging stations with drought alert mini pie charts and VigiEau decree polygons" width="100%">
+  <br>
+  <em>Live metropolitan France map covering all 654 gauging stations with probability mini pie charts, active official VigiEau drought decrees (165 of 654 stations on 2026 12 28), floating legend, and 1 to 90 day controls.</em>
+</p>
+
 ## Why Chat'eau exists
 
 Operational French low flow forecasting, such as INRAE's `PREMHYCE` and `CIPRHES` platforms, relies on conceptual rainfall runoff models (`GR6J` and `CemaNeige`) calibrated individually on each catchment. That design is physically transparent and trusted, but calibrating and maintaining hundreds of separate basin parameter sets makes scaling to ungauged or newly instrumented stations slow.
@@ -55,6 +61,12 @@ flowchart LR
 * **Days 15 to 90 (Seasonal)**: driven by **live ECMWF SEAS5** (51 dynamical ensemble members across 80 French grid cells via the free OpenMeteo Seasonal Forecast API) with automatic offline fallback to our compact 11 year historical climate grid ([esp_climate_grid_11yr.npz](benchmark/multi_basin/artifacts/esp_climate_grid_11yr.npz)).
 * **Uncertainty continuity**: deterministic Day 14 quantile seeding initializes the 51 member autoregressive rollout across Days 15 to 90, eliminating the artificial spread pinch at the NWP to seasonal handoff (`Day 14` to `Day 15` relative spread improved from `0.171` to `0.775`).
 * **Official regulatory context**: active prefectural drought decrees from `VigiEau` are rendered on the map and fade automatically to `opacity=0.25` when the forecast slider passes `+14d` so today's decrees are never confused with seasonal outlooks.
+
+<p align="center">
+  <img src="docs/screenshots/hydrograph-90d-seas5.png" alt="Live 90 day river flow hydrograph showing Hub'Eau observations, OpenMeteo NWP days 1 to 14, ECMWF SEAS5 days 15 to 90, monthly Q05 and Q25 thresholds, and VCN3 and VCN10 cards" width="100%">
+  <br>
+  <em>Live 90 day hydrograph for La Moselle at Uckange (A850061001): Hub'Eau observed flow, Days 1 to 14 OpenMeteo NWP band, seamless Day 14 seeded transition into 51 member ECMWF SEAS5 (Days 15 to 90), step after monthly Q05 and Q25 thresholds, and VCN3 and VCN10 regulatory strip.</em>
+</p>
 
 ### Regional LSTM 200 v2 model design
 
@@ -93,6 +105,12 @@ Measurement files: [REPORT.md](benchmark/multi_basin/results/REPORT.md) · [summ
 * `GR6J` ran with single point OpenMeteo forcing and Python `maxiter=40` KGE calibration rather than catchment averaged SAFRAN forcing or full `airGR` log NSE optimization; deterministic GR6J outputs have no uncertainty interval (`80% Cov = 0.0%`).
 * Open loop `gr6j_cemaneige` still beats `timestral_28m_zs` on `9/30` basins, `timestral_28m_adapted` on `7/30`, `regional_lstm` on `4/30`, and `ensemble_3fam_global` on `4/30`.
 * `regional_lstm_200` leads overall NWP KGE (`0.867`), `KGE(sqrt)` (`0.910`), and exact nominal coverage (`80.3%`), whereas `ensemble_3fam_global` remains strongest on NSE (`0.843`), log NSE (`0.912`), MAE (`0.348`), CRPS (`0.250`), Low KGE (`0.582`), and observed weather KGE (`0.901`).
+
+<p align="center">
+  <img src="docs/screenshots/fdc-multi-model.png" alt="Flow Duration Curve on log scale with checkboxes for all 8 benchmark series and vertical Q25 and Q05 markers" width="100%">
+  <br>
+  <em>Interactive Flow Duration Curve (2022 to 2025, archived NWP) comparing Observed flow, Regional LSTM 200, Quantile Ensemble, and assimilated GR6J across the full flow distribution, with checkboxes to toggle the remaining 4 benchmark models and vertical markers at Q25 (75%) and Q05 (95%).</em>
+</p>
 
 ### B. Spatial zero shot validation on 40 unseen basins (PUB, 2022 to 2025)
 
@@ -153,6 +171,12 @@ Measurement files: [hydro_diagnostics.json](benchmark/multi_basin/results/hydro_
 | `gr6j_cemaneige` | n/a | n/a | n/a | 0.233 | 0.488 | 0.888 |
 
 (Only `regional_lstm_200` has archived Summer 2022 windows included in the `hydro_diagnostics.json` stress test slice; `n/a` marks models without precomputed Summer 2022 daily traces in that file.)
+
+<p align="center">
+  <img src="docs/screenshots/overview-benchmarks.png" alt="Overview and Regimes dashboard showing 30 station benchmark KPI cards and 9 row model comparison leaderboard" width="100%">
+  <br>
+  <em>Overview and Regimes dashboard in the live app presenting headline KPI cards and the full 9 model median comparison table across the 30 stratified CAMELS FR benchmark stations (archived NWP, 91 non overlapping 14 day windows each).</em>
+</p>
 
 ### E. Complete experiment and ablation catalog
 

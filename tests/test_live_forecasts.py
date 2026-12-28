@@ -214,7 +214,7 @@ def test_benchmark_view_renders_live_and_historical_modes_offline() -> None:
 
     at = AppTest.from_function(_app, default_timeout=25).run()
     assert not at.exception, [e.value for e in at.exception]
-    assert at.radio(key="benchmark_map_source").value == "Live forecast (today + 14d)"
+    assert at.radio(key="benchmark_map_source").value == "Live forecast (today + 90d)"
 
     # Switching to Historical backtest still renders cleanly.
     at.radio(key="benchmark_map_source").set_value("Historical backtest (2024 to 2025)").run()

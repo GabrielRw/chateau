@@ -2705,8 +2705,9 @@ def RenderBenchmark() -> None:
         vigieau_zones = load_vigieau_zones()
         show_vigieau_zones = False
 
+        live_hz_label = "90d" if live_90d_payload is not None else "14d"
         color_mode_map = {
-            "Drought forecast (1 to 14d)": "drought",
+            f"Drought forecast (1 to {live_hz_label})": "drought",
             "Hydrological regime": "regime",
             "Ensemble vs GR6J gain": "gain",
             "Low flow KGE": "low_kge",
@@ -2737,9 +2738,10 @@ def RenderBenchmark() -> None:
             with st.container(border=True):
                 st.markdown("**Paramètres de la carte**")
                 if live_payload is not None:
+                    live_source_label = f"Live forecast (today + {live_hz_label})"
                     source_choice = st.radio(
                         "Source",
-                        ["Live forecast (today + 14d)", "Historical backtest (2024 to 2025)"],
+                        [live_source_label, "Historical backtest (2024 to 2025)"],
                         index=0,
                         key="benchmark_map_source",
                     )

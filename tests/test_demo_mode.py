@@ -334,3 +334,20 @@ def test_drought_pie_probabilities_and_svg_encoder():
     assert single_uri.startswith("data:image/svg+xml;base64,")
     single_svg = base64.b64decode(single_uri.split(",", 1)[1]).decode("utf-8")
     assert "<circle " in single_svg and "<path " not in single_svg
+
+
+def test_map_click_scroll_anchor_and_flag_consumed():
+    def _app():
+        import streamlit as st
+        from views.benchmark import RenderBenchmark
+
+        if "_init_scroll_test" not in st.session_state:
+            st.session_state["_init_scroll_test"] = True
+            st.session_state["_scroll_to_station_curve"] = True
+            st.session_state["_scroll_nonce"] = 1
+        RenderBenchmark()
+
+    at = AppTest.from_function(_app, default_timeout=20).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("station-curve-anchor" in m.value for m in at.markdown)
+    assert not at.session_state.get("_scroll_to_station_curve", False)

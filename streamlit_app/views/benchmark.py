@@ -970,8 +970,20 @@ def _render_backtest_90d_hydrograph(
     bt_90d_payload: dict[str, Any],
     issue_date: str,
     station_meta: dict[str, Any] | None = None,
+    *,
+    show_heading: bool = True,
+    show_issue_picker: bool = False,
 ) -> None:
     """Render 90 day backtest replay: Observed vs Regional LSTM 200 ESP vs Climatology."""
+    bt_issues = list(bt_90d_payload.get("issue_dates") or [])
+    if show_issue_picker and bt_issues:
+        if st.session_state.get("bt90_chart_issue") not in bt_issues:
+            st.session_state["bt90_chart_issue"] = issue_date if issue_date in bt_issues else ("2022-06-01" if "2022-06-01" in bt_issues else bt_issues[0])
+        issue_date = st.selectbox(
+            "Quarterly issue date (2022 to 2025)",
+            options=bt_issues,
+            key="bt90_chart_issue",
+        )
     w = (bt_90d_payload.get("windows") or {}).get(issue_date) or {}
     rec = (w.get("stations") or {}).get(selected_id)
     fcst_dates = w.get("forecast_dates") or []
@@ -980,7 +992,8 @@ def _render_backtest_90d_hydrograph(
         return
 
     nwp_days = int(bt_90d_payload.get("nwp_days", 14))
-    st.subheader(f"90 day backtest replay (issued {issue_date})", anchor=False)
+    if show_heading:
+        st.subheader(f"90 day backtest replay (issued {issue_date})", anchor=False)
     c1, c2, c3, c_scale = st.columns([1.0, 1.2, 1.15, 1.0])
     show_clim = c1.checkbox("Climatology", value=True, key="bt90_show_clim")
     show_band = c2.checkbox("p10 to p90 band", value=True, key="bt90_show_band")
@@ -2089,11 +2102,14 @@ def _render_station_hydrograph(
     selected_id: str,
     hydro_df: pd.DataFrame,
     station_meta: dict[str, Any] | None = None,
+    *,
+    show_heading: bool = True,
 ) -> None:
     st_h = hydro_df[hydro_df["station_id"] == selected_id].copy()
     if st_h.empty:
         return
-    st.subheader("Backtest hydrograph (archived NWP)", anchor=False)
+    if show_heading:
+        st.subheader("Backtest hydrograph (archived NWP)", anchor=False)
     st.caption(
         "Each run predicts 14 days ahead from archived OpenMeteo NWP forecasts "
         "(re issued every 14 days). Past context fed at issue date: "
@@ -3307,10 +3323,35 @@ def RenderBenchmark() -> None:
                 station_meta=meta,
                 live_90d_payload=live_90d_payload,
             )
-        elif not use_live_source and chosen_map_model == SEASONAL_90D_BT_KEY and bt_90d_payload is not None:
-            _render_backtest_90d_hydrograph(
-                selected_id, bt_90d_payload, chosen_issue, station_meta=meta
-            )
+        elif not use_live_source and bt_90d_payload is not None and selected_id in bench_station_ids:
+            default_bt_hz = "90 day ESP" if chosen_map_model == SEASONAL_90D_BT_KEY else "14 day NWP"
+            col_bh, col_bt = st.columns([2.0, 1.5])
+            with col_bh:
+                st.subheader("Backtest hydrograph", anchor=False)
+            with col_bt:
+                bt_hz = (
+                    st.segmented_control(
+                        "Backtest horizon",
+                        ["14 day NWP", "90 day ESP"],
+                        default=default_bt_hz,
+                        label_visibility="collapsed",
+                        key="bt_hydro_horizon_toggle",
+                    )
+                    or default_bt_hz
+                )
+            if bt_hz == "90 day ESP":
+                _render_backtest_90d_hydrograph(
+                    selected_id,
+                    bt_90d_payload,
+                    chosen_issue,
+                    station_meta=meta,
+                    show_heading=False,
+                    show_issue_picker=(chosen_map_model != SEASONAL_90D_BT_KEY),
+                )
+            elif hydro_df is not None:
+                _render_station_hydrograph(
+                    selected_id, hydro_df, station_meta=meta, show_heading=False
+                )
         elif hydro_df is not None:
             _render_station_hydrograph(selected_id, hydro_df, station_meta=meta)
 

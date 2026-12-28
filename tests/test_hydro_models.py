@@ -548,3 +548,38 @@ def test_lora_linear_and_inject_lora():
     assert model.transformer.other.weight.grad is None
     assert model.transformer.wQKV.lora_b.grad is not None
     assert model.transformer.wO.lora_b.grad is not None
+
+
+def test_pack_hydro_batch_supports_three_covariates():
+    import torch
+
+    from model.hydro.timestral_lora import pack_hydro_batch
+
+    bsz, ctx_len, horizon, patch_size, n_cov = 4, 64, 14, 32, 3
+    flow_ctx = torch.randn(bsz, ctx_len)
+    flow_obs = torch.ones(bsz, ctx_len, dtype=torch.bool)
+    cov_ctx = torch.randn(bsz, n_cov, ctx_len)
+    cov_fut = torch.randn(bsz, n_cov, horizon)
+
+    inputs, obs, gids, rids, kfut, kmask = pack_hydro_batch(
+        flow_ctx,
+        flow_obs,
+        cov_ctx,
+        cov_fut,
+        horizon=horizon,
+        patch_size=patch_size,
+        role_target=0,
+        role_known_cov=2,
+    )
+    rows = bsz * (1 + n_cov)
+    assert inputs.shape == (rows, ctx_len)
+    assert obs.shape == (rows, ctx_len)
+    assert gids.shape == (rows,)
+    assert rids.shape == (rows,)
+    assert kfut.shape == (rows, patch_size)
+    assert kmask.shape == (rows, patch_size)
+    assert int((rids == 0).sum().item()) == bsz
+    assert int((rids == 2).sum().item()) == bsz * n_cov
+    assert not bool(kmask[rids == 0].any().item())
+    assert bool(kmask[rids == 2, :horizon].all().item())
+    assert not bool(kmask[rids == 2, horizon:].any().item())

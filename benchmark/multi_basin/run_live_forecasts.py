@@ -1,0 +1,472 @@
+"""Fetch live Hub'Eau + OpenMeteo data and run daily 14 day CPU forecasts.
+
+Uses only public, key free French/European APIs:
+  - Hub'Eau Hydrometrie (daily QmnJ river flow)
+  - OpenMeteo Archive + Forecast (daily precipitation & mean temperature)
+
+Models run on CPU from committed compact artifacts under benchmark/multi_basin/artifacts/:
+  - gr6j_cemaneige
+  - gr6j_assimilated
+  - regional_lstm
+  - hybrid_gr6j_residual
+
+Usage:
+  .venv/bin/python -u -m benchmark.multi_basin.run_live_forecasts
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import requests
+import torch
+
+from benchmark import gr6j_cemaneige as gr
+from benchmark.multi_basin.run_benchmark import FUT_DYN_COLS, _build_dyn_frame
+from model.hydro import (
+    HybridResidualForecaster,
+    RegionalLSTMForecaster,
+    build_tabular_samples,
+    extract_static_vector,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BENCHMARK_DIR = Path(__file__).resolve().parent
+ARTIFACTS_DIR = BENCHMARK_DIR / "artifacts"
+RESULTS_DIR = BENCHMARK_DIR / "results"
+STATIONS_PATH = BENCHMARK_DIR / "stations_30.json"
+DEFAULT_OUTPUT_PATH = RESULTS_DIR / "live_forecasts_latest.json"
+
+HUBEAU_URL = "https://hubeau.eaufrance.fr/api/v2/hydrometrie/obs_elab"
+OPENMETEO_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+OPENMETEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+
+LIVE_MODELS: tuple[str, ...] = (
+    "regional_lstm",
+    "hybrid_gr6j_residual",
+    "gr6j_cemaneige",
+    "gr6j_assimilated",
+)
+HORIZON_DAYS = 14
+HISTORY_WEATHER_DAYS = 380
+HISTORY_FLOW_DAYS = 210
+DISPLAY_HISTORY_DAYS = 30
+MAX_OBS_LAG_DAYS = 10
+
+
+def _get_json_with_retry(
+    url: str,
+    params: dict[str, Any] | None = None,
+    *,
+    timeout: int = 30,
+    retries: int = 3,
+    backoff: float = 1.5,
+) -> dict[str, Any]:
+    last_exc: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(url, params=params, timeout=timeout)
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as exc:
+            last_exc = exc
+            if attempt < retries:
+                time.sleep(backoff * attempt)
+    assert last_exc is not None
+    raise last_exc
+
+
+def fetch_hubeau_flow(station_id: str, start_date: date, *, end_date: date | None = None) -> pd.Series:
+    """Fetch daily mean river flow (QmnJ) from Hub'Eau in m3/s indexed by normalized date."""
+    params: dict[str, Any] = {
+        "code_entite": station_id,
+        "grandeur_hydro_elab": "QmnJ",
+        "date_debut_obs_elab": start_date.isoformat(),
+        "size": 20000,
+    }
+    if end_date is not None:
+        params["date_fin_obs_elab"] = end_date.isoformat()
+
+    rows: list[dict[str, Any]] = []
+    url: str | None = HUBEAU_URL
+    while url:
+        page = _get_json_with_retry(url, params)
+        rows.extend(page.get("data", []))
+        url = page.get("next")
+        params = {}
+
+    if not rows:
+        return pd.Series(dtype=np.float64)
+
+    df = pd.DataFrame(rows)
+    if "date_obs_elab" not in df.columns or "resultat_obs_elab" not in df.columns:
+        return pd.Series(dtype=np.float64)
+    idx = pd.to_datetime(df["date_obs_elab"], errors="coerce").dt.normalize()
+    vals = pd.to_numeric(df["resultat_obs_elab"], errors="coerce") / 1000.0  # L/s -> m3/s
+    ser = pd.Series(vals.to_numpy(dtype=np.float64), index=idx)
+    ser = ser[~ser.index.isna()]
+    ser = ser.groupby(level=0).mean().sort_index()
+    ser = ser.where(ser >= 0.0, np.nan)
+    return ser
+
+
+def _parse_openmeteo_daily(payload: dict[str, Any]) -> pd.DataFrame:
+    daily = payload.get("daily") or {}
+    times = daily.get("time") or []
+    if not times:
+        return pd.DataFrame(columns=["precip_mm", "temp_c"])
+    idx = pd.to_datetime(times).normalize()
+    return pd.DataFrame(
+        {
+            "precip_mm": pd.to_numeric(daily.get("precipitation_sum", []), errors="coerce"),
+            "temp_c": pd.to_numeric(daily.get("temperature_2m_mean", []), errors="coerce"),
+        },
+        index=idx,
+    )
+
+
+def fetch_openmeteo_weather(
+    lat: float,
+    lon: float,
+    issued_at: date,
+    *,
+    history_days: int = HISTORY_WEATHER_DAYS,
+    forecast_days: int = 16,
+) -> pd.DataFrame:
+    """Fetch combined OpenMeteo Archive (history) + Forecast (recent past + next 14+ days)."""
+    archive_start = issued_at - timedelta(days=history_days)
+    archive_end = issued_at - timedelta(days=6)
+    arch_payload = _get_json_with_retry(
+        OPENMETEO_ARCHIVE_URL,
+        {
+            "latitude": round(float(lat), 5),
+            "longitude": round(float(lon), 5),
+            "start_date": archive_start.isoformat(),
+            "end_date": archive_end.isoformat(),
+            "daily": "precipitation_sum,temperature_2m_mean",
+            "timezone": "UTC",
+        },
+    )
+    arch_df = _parse_openmeteo_daily(arch_payload)
+
+    fcst_payload = _get_json_with_retry(
+        OPENMETEO_FORECAST_URL,
+        {
+            "latitude": round(float(lat), 5),
+            "longitude": round(float(lon), 5),
+            "daily": "precipitation_sum,temperature_2m_mean",
+            "past_days": 10,
+            "forecast_days": forecast_days,
+            "timezone": "UTC",
+        },
+    )
+    fcst_df = _parse_openmeteo_daily(fcst_payload)
+
+    if arch_df.empty and fcst_df.empty:
+        return pd.DataFrame(columns=["precip_mm", "temp_c"])
+    combined = pd.concat([arch_df, fcst_df]).sort_index()
+    # Keep Forecast values where dates overlap (most recent analysis + operational NWP).
+    combined = combined[~combined.index.duplicated(keep="last")]
+    return combined
+
+
+def build_station_live_frame(
+    flow_ser: pd.Series,
+    weather_df: pd.DataFrame,
+    issued_at: date,
+    *,
+    history_days: int = HISTORY_WEATHER_DAYS,
+    horizon: int = HORIZON_DAYS,
+) -> pd.DataFrame:
+    """Assemble the daily DataFrame expected by GR6J, Regional LSTM, and Hybrid GR6J."""
+    t0 = pd.Timestamp(issued_at)
+    start_ts = t0 - pd.Timedelta(days=history_days)
+    end_ts = t0 + pd.Timedelta(days=horizon)
+    full_idx = pd.date_range(start_ts, end_ts, freq="D")
+
+    df = pd.DataFrame(index=full_idx)
+    df["flow_m3s"] = flow_ser.reindex(full_idx).to_numpy(dtype=np.float64)
+    p = weather_df["precip_mm"].reindex(full_idx) if not weather_df.empty else pd.Series(np.nan, index=full_idx)
+    t = weather_df["temp_c"].reindex(full_idx) if not weather_df.empty else pd.Series(np.nan, index=full_idx)
+    p = p.interpolate(limit_direction="both").fillna(0.0)
+    t = t.interpolate(limit_direction="both").fillna(10.0)
+
+    df["precip_obs"] = np.where(full_idx <= t0, p.to_numpy(dtype=np.float64), np.nan)
+    df["temp_obs"] = np.where(full_idx <= t0, t.to_numpy(dtype=np.float64), np.nan)
+    df["precip_nwp"] = np.where(full_idx > t0, p.to_numpy(dtype=np.float64), np.nan)
+    df["temp_nwp"] = np.where(full_idx > t0, t.to_numpy(dtype=np.float64), np.nan)
+    return df
+
+
+def _round_list(arr: np.ndarray, digits: int = 3) -> list[float | None]:
+    out: list[float | None] = []
+    for v in np.asarray(arr, dtype=np.float64).ravel():
+        if math.isfinite(v):
+            out.append(round(float(max(0.0, v)), digits))
+        else:
+            out.append(None)
+    return out
+
+
+def _latest_observed_flow(
+    df: pd.DataFrame,
+    issued_at: date,
+    *,
+    max_lag_days: int = MAX_OBS_LAG_DAYS,
+) -> tuple[date | None, float | None, int | None]:
+    t0 = pd.Timestamp(issued_at)
+    hist = df.loc[:t0, "flow_m3s"].dropna()
+    if hist.empty:
+        return None, None, None
+    last_ts = hist.index[-1]
+    gap = int((t0 - last_ts).days)
+    if gap > max_lag_days:
+        return last_ts.date(), float(hist.iloc[-1]), gap
+    return last_ts.date(), float(hist.iloc[-1]), gap
+
+
+def _run_gr6j_live(
+    df: pd.DataFrame,
+    meta: dict[str, Any],
+    pdict: dict[str, Any],
+    issued_at: date,
+    horizon: int,
+    last_obs_date: date | None,
+    last_obs_flow: float | None,
+    gap_days: int | None,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], float]:
+    """Run GR6J open loop and lag aware assimilated forecasts, returning (open_loop, assimilated, sim_at_anchor)."""
+    area = max(float(meta["area_km2"]), 1e-3)
+    factor = 86.4 / area
+    hypso = meta.get("hypso") or [float(meta.get("elev_median_m", 200.0))] * 101
+    if len(hypso) != 101:
+        hypso = [float(meta.get("elev_median_m", 200.0))] * 101
+    hypso_arr = np.asarray(hypso, dtype=float)
+    params = np.asarray(pdict["params"], dtype=float)
+    mean_an_solid = np.asarray(pdict["mean_an_solid"], dtype=float)
+    tau = float(pdict.get("tau_days", 3.0))
+
+    p_all = df["precip_obs"].combine_first(df["precip_nwp"]).interpolate(limit_direction="both").fillna(0.0)
+    t_all = df["temp_obs"].combine_first(df["temp_nwp"]).interpolate(limit_direction="both").fillna(10.0)
+    forcing = gr.forcing(df.index, p_all.to_numpy(dtype=float), t_all.to_numpy(dtype=float), hypso_arr, float(meta["lat"]))
+    forcing["mean_an_solid"] = mean_an_solid
+    sim_all = pd.Series(gr.simulate(params, forcing) / factor, index=df.index)
+
+    t0 = pd.Timestamp(issued_at)
+    fut_idx = pd.date_range(t0 + pd.Timedelta(days=1), periods=horizon, freq="D")
+    open_p50 = np.clip(sim_all.reindex(fut_idx).to_numpy(dtype=np.float64), 0.0, None)
+    sim_at_t0 = float(sim_all.get(t0, np.nan))
+
+    assim_p50 = open_p50.copy()
+    if last_obs_date is not None and last_obs_flow is not None and gap_days is not None and gap_days <= MAX_OBS_LAG_DAYS:
+        anchor_ts = pd.Timestamp(last_obs_date)
+        sim_anchor = float(sim_all.get(anchor_ts, np.nan))
+        if math.isfinite(sim_anchor):
+            leads = np.arange(1, horizon + 1, dtype=np.float64) + float(max(gap_days, 0))
+            assim_p50 = np.maximum(open_p50 + (float(last_obs_flow) - sim_anchor) * np.exp(-leads / tau), 0.0)
+
+    open_out = {"p10": open_p50[None, :], "p50": open_p50[None, :], "p90": open_p50[None, :]}
+    assim_out = {"p10": assim_p50[None, :], "p50": assim_p50[None, :], "p90": assim_p50[None, :]}
+    return open_out, assim_out, sim_at_t0
+
+
+def _run_hybrid_live(
+    hybrid: HybridResidualForecaster,
+    df: pd.DataFrame,
+    meta: dict[str, Any],
+    gr6j_open: dict[str, np.ndarray],
+    sim_at_t0: float,
+    issued_at: date,
+    last_obs_flow: float | None,
+    gap_days: int | None,
+    horizon: int,
+) -> dict[str, np.ndarray]:
+    dyn_df = _build_dyn_frame(df, meta, weather_mode="nwp")
+    dyn_arr = dyn_df[FUT_DYN_COLS].to_numpy(dtype=np.float64)
+    t0 = pd.Timestamp(issued_at)
+    pos = int(df.index.get_loc(t0))
+
+    base_t0 = float(sim_at_t0) if math.isfinite(sim_at_t0) else float(gr6j_open["p50"][0, 0])
+    if last_obs_flow is not None and gap_days is not None and gap_days <= MAX_OBS_LAG_DAYS:
+        obs_t0 = float(last_obs_flow)
+    else:
+        obs_t0 = base_t0
+
+    q_m = max(float(meta["q_mean_train"]), 1e-4)
+    past7_res = math.log(max(obs_t0, 0.0) / q_m + 0.01) - math.log(max(base_t0, 0.0) / q_m + 0.01)
+    future_dyn = dyn_arr[pos + 1 : pos + 1 + horizon][None, :, :]
+    static_vec = extract_static_vector(meta)
+
+    samples = build_tabular_samples(
+        gr6j_open["p50"],
+        np.array([base_t0]),
+        np.array([obs_t0]),
+        np.array([past7_res]),
+        future_dyn,
+        np.array([0.0]),
+        static_vec,
+        q_m,
+    )
+    return hybrid.predict(samples, horizon=horizon, device="cpu")
+
+
+def _fetch_station_data(
+    station: dict[str, Any],
+    issued_at: date,
+) -> tuple[str, pd.Series, pd.DataFrame, str | None]:
+    sid = station["station_id"]
+    err_parts: list[str] = []
+    try:
+        flow_ser = fetch_hubeau_flow(sid, issued_at - timedelta(days=HISTORY_FLOW_DAYS))
+    except Exception as exc:
+        flow_ser = pd.Series(dtype=np.float64)
+        err_parts.append(f"hubeau:{type(exc).__name__}")
+    try:
+        weather_df = fetch_openmeteo_weather(float(station["lat"]), float(station["lon"]), issued_at)
+    except Exception as exc:
+        weather_df = pd.DataFrame(columns=["precip_mm", "temp_c"])
+        err_parts.append(f"openmeteo:{type(exc).__name__}")
+    return sid, flow_ser, weather_df, "; ".join(err_parts) if err_parts else None
+
+
+def run_live_pipeline(
+    *,
+    issued_at: date | None = None,
+    output_path: Path = DEFAULT_OUTPUT_PATH,
+    max_workers: int = 6,
+) -> dict[str, Any]:
+    t_start = time.perf_counter()
+    # Avoid PyTorch oneDNN LSTM eval primitive failures on CPU (macOS ARM / Linux).
+    if hasattr(torch.backends, "mkldnn"):
+        torch.backends.mkldnn.enabled = False
+    if issued_at is None:
+        issued_at = datetime.now(timezone.utc).date()
+
+    stations = json.loads(STATIONS_PATH.read_text(encoding="utf-8"))
+    gr6j_params = json.loads((ARTIFACTS_DIR / "gr6j_params_30.json").read_text(encoding="utf-8"))
+    lstm = RegionalLSTMForecaster.load(ARTIFACTS_DIR / "regional_lstm_30.pt")
+    hybrid = HybridResidualForecaster.load(ARTIFACTS_DIR / "hybrid_gr6j_30.pt")
+
+    print(f"Fetching Hub'Eau + OpenMeteo for {len(stations)} stations (issued_at={issued_at.isoformat()})...", flush=True)
+    fetched: dict[str, tuple[pd.Series, pd.DataFrame, str | None]] = {}
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for sid, flow_ser, weather_df, err in pool.map(
+            lambda s: _fetch_station_data(s, issued_at), stations
+        ):
+            fetched[sid] = (flow_ser, weather_df, err)
+
+    forecast_dates = [
+        (issued_at + timedelta(days=h)).isoformat() for h in range(1, HORIZON_DAYS + 1)
+    ]
+    fut_idx = pd.to_datetime(forecast_dates)
+    hist_start = pd.Timestamp(issued_at - timedelta(days=DISPLAY_HISTORY_DAYS - 1))
+    hist_idx = pd.date_range(hist_start, pd.Timestamp(issued_at), freq="D")
+
+    stations_out: dict[str, Any] = {}
+    ok_flow = 0
+    ok_weather = 0
+    for meta in stations:
+        sid = meta["station_id"]
+        flow_ser, weather_df, fetch_err = fetched[sid]
+        if not weather_df.empty:
+            ok_weather += 1
+
+        df = build_station_live_frame(flow_ser, weather_df, issued_at)
+        last_obs_date, last_obs_flow, gap_days = _latest_observed_flow(df, issued_at)
+        if last_obs_date is not None and gap_days is not None and gap_days <= MAX_OBS_LAG_DAYS:
+            ok_flow += 1
+
+        gr6j_open, gr6j_assim, sim_at_t0 = _run_gr6j_live(
+            df, meta, gr6j_params[sid], issued_at, HORIZON_DAYS,
+            last_obs_date, last_obs_flow, gap_days,
+        )
+        lstm_pred = lstm.predict(
+            df, meta, [issued_at], horizon=HORIZON_DAYS, weather_mode="nwp", device="cpu"
+        )
+        hybrid_pred = _run_hybrid_live(
+            hybrid, df, meta, gr6j_open, sim_at_t0, issued_at,
+            last_obs_flow, gap_days, HORIZON_DAYS,
+        )
+
+        hist_flow = df["flow_m3s"].reindex(hist_idx).to_numpy(dtype=np.float64)
+        hist_precip = df["precip_obs"].reindex(hist_idx).to_numpy(dtype=np.float64)
+        fut_precip = df["precip_nwp"].reindex(fut_idx).to_numpy(dtype=np.float64)
+        fut_temp = df["temp_nwp"].reindex(fut_idx).to_numpy(dtype=np.float64)
+
+        stations_out[sid] = {
+            "last_observed_date": last_obs_date.isoformat() if last_obs_date is not None else None,
+            "last_observed_flow_m3s": round(float(last_obs_flow), 3) if last_obs_flow is not None else None,
+            "flow_gap_days": gap_days,
+            "fetch_warning": fetch_err,
+            "history": {
+                "dates": [d.date().isoformat() for d in hist_idx],
+                "flow_m3s": _round_list(hist_flow, 3),
+                "precip_mm": _round_list(hist_precip, 1),
+            },
+            "forecast_dates": forecast_dates,
+            "forecast_precip_mm": _round_list(fut_precip, 1),
+            "forecast_temp_c": [
+                round(float(v), 1) if math.isfinite(v) else None for v in fut_temp
+            ],
+            "forecasts": {
+                "regional_lstm": {
+                    k: _round_list(lstm_pred[k][0], 3) for k in ("p10", "p50", "p90")
+                },
+                "hybrid_gr6j_residual": {
+                    k: _round_list(hybrid_pred[k][0], 3) for k in ("p10", "p50", "p90")
+                },
+                "gr6j_cemaneige": {
+                    "p10": _round_list(gr6j_open["p50"][0], 3),
+                    "p50": _round_list(gr6j_open["p50"][0], 3),
+                    "p90": _round_list(gr6j_open["p50"][0], 3),
+                },
+                "gr6j_assimilated": {
+                    "p10": _round_list(gr6j_assim["p50"][0], 3),
+                    "p50": _round_list(gr6j_assim["p50"][0], 3),
+                    "p90": _round_list(gr6j_assim["p50"][0], 3),
+                },
+            },
+        }
+
+    payload = {
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "issued_at": issued_at.isoformat(),
+        "horizon_days": HORIZON_DAYS,
+        "models": list(LIVE_MODELS),
+        "sources": {
+            "flow": "Hub'Eau Hydrometrie API v2 (QmnJ daily mean flow)",
+            "weather": "OpenMeteo Archive + Forecast API (daily precipitation & mean temperature)",
+        },
+        "coverage": {
+            "stations_total": len(stations),
+            "stations_with_recent_flow": ok_flow,
+            "stations_with_weather": ok_weather,
+        },
+        "runtime_seconds": round(time.perf_counter() - t_start, 2),
+        "stations": stations_out,
+    }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(payload, separators=(",", ":")) + "\n", encoding="utf-8")
+    print(
+        f"Wrote {output_path} ({output_path.stat().st_size / 1024:.1f} KB) | "
+        f"recent_flow={ok_flow}/{len(stations)}, weather={ok_weather}/{len(stations)} "
+        f"in {payload['runtime_seconds']:.1f}s.",
+        flush=True,
+    )
+    return payload
+
+
+def main() -> None:
+    run_live_pipeline()
+
+
+if __name__ == "__main__":
+    main()

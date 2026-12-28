@@ -344,6 +344,8 @@ def test_live_forecasts_90d_schema_and_monotonicity():
     payload = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
     assert payload["horizon_days"] == 90
     assert payload["nwp_days"] == 14
+    assert payload["weather_source"] == "ecmwf_seas5"
+    assert payload["ensemble_members"] == 51
     assert len(payload["forecast_dates"]) == 90
     stations = payload["stations"]
     assert len(stations) >= 600
@@ -395,3 +397,23 @@ def test_rollout_90d_esp_batch_monotonic():
     assert np.all(res["p10"] <= res["p50"] + 1e-6)
     assert np.all(res["p50"] <= res["p90"] + 1e-6)
     assert np.all(np.isfinite(res["p50"]))
+
+
+def test_extract_seas5_weather_scenarios_and_tail_fill():
+    from benchmark.multi_basin.seasonal_90d import extract_seas5_weather_scenarios
+
+    dates = pd.date_range("2026-12-28", periods=10, freq="D")
+    dates_i32 = np.array([int(d.strftime("%Y%m%d")) for d in dates], dtype=np.int32)
+    seas5 = {
+        "dates": dates_i32,
+        "date_to_idx": {int(d): i for i, d in enumerate(dates_i32.tolist())},
+        "precip_mm": np.full((1, 51, 10), 3.0, dtype=np.float32),
+        "temp_c": np.full((1, 51, 10), 7.5, dtype=np.float32),
+        "n_members": 51,
+    }
+    # Query 4 days beyond the end of SEAS5 range to verify tail fill produces zero NaNs
+    fut = pd.date_range("2026-12-28", periods=14, freq="D")
+    p, t = extract_seas5_weather_scenarios(seas5, 0, fut)
+    assert p.shape == (51, 14) and t.shape == (51, 14)
+    assert np.all(np.isfinite(p)) and np.all(np.isfinite(t))
+    assert np.allclose(p, 3.0) and np.allclose(t, 7.5)

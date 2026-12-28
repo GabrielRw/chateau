@@ -15,7 +15,7 @@
     2021
   ],
   "checkpoint": "regional_lstm_200.pt",
-  "runtime_seconds": 9.79,
+  "runtime_seconds": 20.73,
   "overall": {
     "esp_kge_median": 0.5291,
     "clim_kge_median": 0.3108,

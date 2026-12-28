@@ -14,7 +14,9 @@ Usage:
 
 from __future__ import annotations
 
+import gzip
 import json
+import math
 import time
 from datetime import date
 from pathlib import Path
@@ -40,6 +42,7 @@ BENCHMARK_DIR = Path(__file__).resolve().parent
 ARTIFACTS_DIR = BENCHMARK_DIR / "artifacts"
 RESULTS_DIR = BENCHMARK_DIR / "results"
 OUT_PATH = RESULTS_DIR / "seasonal_90d_eval.json"
+BT_90D_PATH = RESULTS_DIR / "backtest_seasonal_90d.json.gz"
 
 ISSUE_DATES: list[date] = [
     date(2022, 6, 1),
@@ -120,16 +123,41 @@ def main() -> None:
     rollouts = rollout_90d_esp_batch(model, items, device=device, batch_size=512)
 
     by_station: dict[str, dict[str, list[np.ndarray]]] = {}
+    windows_out: dict[str, dict[str, Any]] = {}
+
+    def _r2(arr: np.ndarray) -> list[float | None]:
+        out: list[float | None] = []
+        for x in arr:
+            fx = float(x)
+            out.append(round(fx, 2) if math.isfinite(fx) else None)
+        return out
+
     for key, rec in meta_records.items():
         if key not in rollouts:
             continue
         sid = rec["sid"]
+        issued_iso = key.split("__", 1)[1]
         res = rollouts[key]
         cl = doy_clims[sid]
         fb = cl["fallback"]
         c10 = np.array([float(cl["p10"].get(d.day_of_year, fb)) for d in rec["fut_idx"]])
         c50 = np.array([float(cl["p50"].get(d.day_of_year, fb)) for d in rec["fut_idx"]])
         c90 = np.array([float(cl["p90"].get(d.day_of_year, fb)) for d in rec["fut_idx"]])
+
+        w_entry = windows_out.setdefault(
+            issued_iso,
+            {
+                "forecast_dates": [d.date().isoformat() for d in rec["fut_idx"]],
+                "stations": {},
+            },
+        )
+        w_entry["stations"][sid] = {
+            "obs": _r2(rec["y_true"]),
+            "p10": _r2(res["p10"]),
+            "p50": _r2(res["p50"]),
+            "p90": _r2(res["p90"]),
+            "clim_p50": _r2(c50),
+        }
 
         d = by_station.setdefault(
             sid,
@@ -219,6 +247,22 @@ def main() -> None:
     }
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    bt_payload = {
+        "horizon_days": HORIZON_90D,
+        "nwp_days": NWP_DAYS,
+        "esp_years": list(ESP_YEARS),
+        "checkpoint": "regional_lstm_200.pt",
+        "issue_dates": sorted(windows_out.keys()),
+        "windows": {k: windows_out[k] for k in sorted(windows_out.keys())},
+    }
+    bt_raw = (json.dumps(bt_payload, separators=(",", ":")) + "\n").encode("utf-8")
+    BT_90D_PATH.write_bytes(gzip.compress(bt_raw, compresslevel=9))
+    print(
+        f"Saved {BT_90D_PATH} ({BT_90D_PATH.stat().st_size / 1024:.1f} KB gz) | "
+        f"{len(bt_payload['issue_dates'])} quarterly issue dates.",
+        flush=True,
+    )
 
     print("\n=== 90 DAY SEASONAL ESP BACKTEST (30 basins, 12 quarterly issues, 2022 to 2025) ===")
     print(json.dumps(overall, indent=2))

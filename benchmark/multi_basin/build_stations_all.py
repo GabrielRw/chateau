@@ -27,6 +27,45 @@ STATIONS_ALL_PATH = BENCHMARK_DIR / "stations_all.json"
 TRAIN_START = date(2012, 1, 1)
 TRAIN_END = date(2019, 12, 31)
 MIN_VALID_DAYS = 180
+MIN_MONTH_DAYS = 60
+
+
+def _fetch_thresholds(station_id: str) -> tuple[str, dict[str, Any], int]:
+    try:
+        ser = fetch_hubeau_flow(station_id, TRAIN_START, end_date=TRAIN_END)
+        clean = ser.dropna()
+        clean = clean[np.isfinite(clean.to_numpy(dtype=np.float64)) & (clean.to_numpy(dtype=np.float64) >= 0.0)]
+        vals = clean.to_numpy(dtype=np.float64)
+    except Exception:
+        return station_id, {}, 0
+
+    monthly_q: dict[str, list[float]] = {}
+    if not clean.empty:
+        months = clean.index.month
+        for m in range(1, 13):
+            m_vals = clean[months == m].to_numpy(dtype=np.float64)
+            if m_vals.size >= MIN_MONTH_DAYS:
+                monthly_q[str(m)] = [
+                    round(float(np.quantile(m_vals, q)), 3)
+                    for q in (0.05, 0.10, 0.15, 0.25)
+                ]
+
+    out: dict[str, Any] = {}
+    if monthly_q:
+        out["monthly_q"] = monthly_q
+    if vals.size >= MIN_VALID_DAYS:
+        out.update(
+            {
+                "q_mean_train": _round_opt(float(np.mean(vals)), 4),
+                "q05_train": _round_opt(float(np.quantile(vals, 0.05)), 4),
+                "q10_train": _round_opt(float(np.quantile(vals, 0.10)), 4),
+                "q15_train": _round_opt(float(np.quantile(vals, 0.15)), 4),
+                "q20_train": _round_opt(float(np.quantile(vals, 0.20)), 4),
+                "q25_train": _round_opt(float(np.quantile(vals, 0.25)), 4),
+                "q90_train": _round_opt(float(np.quantile(vals, 0.90)), 4),
+            }
+        )
+    return station_id, out, int(vals.size)
 
 
 def _assign_regime(row: dict[str, Any]) -> str:
@@ -67,32 +106,6 @@ def _round_opt(val: float | None, digits: int = 4) -> float | None:
     return round(float(val), digits)
 
 
-def _fetch_thresholds(station_id: str) -> tuple[str, dict[str, float | None], int]:
-    try:
-        ser = fetch_hubeau_flow(station_id, TRAIN_START, end_date=TRAIN_END)
-        vals = ser.dropna().to_numpy(dtype=np.float64)
-        vals = vals[np.isfinite(vals) & (vals >= 0.0)]
-    except Exception:
-        return station_id, {}, 0
-
-    if vals.size < MIN_VALID_DAYS:
-        return station_id, {}, int(vals.size)
-
-    return (
-        station_id,
-        {
-            "q_mean_train": _round_opt(float(np.mean(vals)), 4),
-            "q05_train": _round_opt(float(np.quantile(vals, 0.05)), 4),
-            "q10_train": _round_opt(float(np.quantile(vals, 0.10)), 4),
-            "q15_train": _round_opt(float(np.quantile(vals, 0.15)), 4),
-            "q20_train": _round_opt(float(np.quantile(vals, 0.20)), 4),
-            "q25_train": _round_opt(float(np.quantile(vals, 0.25)), 4),
-            "q90_train": _round_opt(float(np.quantile(vals, 0.90)), 4),
-        },
-        int(vals.size),
-    )
-
-
 def main() -> None:
     t0 = time.perf_counter()
     catalog = dataset.load_catalog()
@@ -108,27 +121,28 @@ def main() -> None:
             continue
         valid_rows.append(row.to_dict())
 
-    non_bench_ids = [
-        str(r["station_id"]) for r in valid_rows if str(r["station_id"]) not in bench30_map
-    ]
+    all_ids = [str(r["station_id"]) for r in valid_rows]
     print(
         f"Loaded {len(valid_rows)} valid CAMELS-FR stations "
-        f"({len(bench30_map)} benchmark, {len(non_bench_ids)} additional). "
-        "Fetching 2012 to 2019 Hub'Eau QmnJ thresholds...",
+        f"({len(bench30_map)} benchmark, {len(all_ids) - len(bench30_map)} additional). "
+        "Fetching 2012 to 2019 Hub'Eau QmnJ annual + monthly thresholds...",
         flush=True,
     )
 
-    thresh_map: dict[str, dict[str, float | None]] = {}
+    thresh_map: dict[str, dict[str, Any]] = {}
     with_thresholds = 0
+    with_monthly = 0
     with ThreadPoolExecutor(max_workers=12) as pool:
-        for i, (sid, th, n_days) in enumerate(pool.map(_fetch_thresholds, non_bench_ids), 1):
+        for i, (sid, th, n_days) in enumerate(pool.map(_fetch_thresholds, all_ids), 1):
             thresh_map[sid] = th
-            if th:
+            if th.get("q25_train") is not None:
                 with_thresholds += 1
-            if i % 100 == 0 or i == len(non_bench_ids):
+            if th.get("monthly_q"):
+                with_monthly += 1
+            if i % 100 == 0 or i == len(all_ids):
                 print(
-                    f"  {i}/{len(non_bench_ids)} stations processed "
-                    f"({with_thresholds} with >= {MIN_VALID_DAYS} days)",
+                    f"  {i}/{len(all_ids)} stations processed "
+                    f"(annual={with_thresholds}, monthly={with_monthly})",
                     flush=True,
                 )
 
@@ -171,6 +185,10 @@ def main() -> None:
 
         if sid in bench30_map:
             b = bench30_map[sid]
+            th = thresh_map.get(sid) or {}
+            monthly_q = th.get("monthly_q")
+            if monthly_q:
+                b["monthly_q"] = monthly_q
             base_entry.update(
                 {
                     "is_benchmark_30": True,
@@ -184,6 +202,8 @@ def main() -> None:
                     "q90_train": _round_opt(float(b["q90_train"]), 4),
                 }
             )
+            if monthly_q:
+                base_entry["monthly_q"] = monthly_q
         else:
             th = thresh_map.get(sid) or {}
             hyd_q = float(r["hyd_q_mean"]) if pd.notna(r.get("hyd_q_mean")) else float("nan")
@@ -203,9 +223,12 @@ def main() -> None:
                     "q90_train": th.get("q90_train"),
                 }
             )
+            if th.get("monthly_q"):
+                base_entry["monthly_q"] = th["monthly_q"]
         out_stations.append(base_entry)
 
     out_stations.sort(key=lambda s: (not s["is_benchmark_30"], s["station_id"]))
+    STATIONS_30_PATH.write_text(json.dumps(bench30, indent=2) + "\n", encoding="utf-8")
     STATIONS_ALL_PATH.write_text(
         json.dumps(out_stations, separators=(",", ":")) + "\n", encoding="utf-8"
     )

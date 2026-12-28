@@ -190,12 +190,13 @@ def main() -> None:
         b30_preds[sid] = {"y_true": y_true, "p10": pred["p10"], "p50": pred["p50"], "p90": pred["p90"]}
 
         sub_h = hydro_df[hydro_df["station_id"] == sid]
-        gr6j_vals = sub_h["gr6j_cemaneige_p50"].to_numpy(dtype=np.float64)
-        fdc_by_station[sid] = {
+        fdc_entry: dict[str, list[float | None]] = {
             "obs": _fdc_values(y_true),
             "regional_lstm_200": _fdc_values(pred["p50"]),
-            "gr6j_cemaneige": _fdc_values(gr6j_vals),
         }
+        for hm in hydro_models:
+            fdc_entry[hm] = _fdc_values(sub_h[f"{hm}_p50"].to_numpy(dtype=np.float64))
+        fdc_by_station[sid] = fdc_entry
 
         kge_sqrt_lists["regional_lstm_200"].append(_kge_sqrt(y_true, pred["p50"]))
         obs_h = sub_h["observed"].to_numpy(dtype=np.float64)

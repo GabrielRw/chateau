@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import sys
 from pathlib import Path
@@ -379,3 +380,28 @@ def test_benchmark_view_imports_without_repo_root_or_torch():
         check=False,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def test_fdc_diagnostics_include_all_models():
+    diag_path = (
+        Path(__file__).resolve().parents[1]
+        / "benchmark"
+        / "multi_basin"
+        / "results"
+        / "hydro_diagnostics.json"
+    )
+    diag = json.loads(diag_path.read_text(encoding="utf-8"))
+    fdc_by_station = diag.get("fdc_by_station") or {}
+    assert len(fdc_by_station) == 30
+    expected_keys = {
+        "obs",
+        "regional_lstm_200",
+        "ensemble_3fam_global",
+        "gr6j_assimilated",
+        "gr6j_cemaneige",
+        "timestral_28m_seq_more_win_no_noise",
+        "regional_lstm",
+        "hybrid_gr6j_residual",
+    }
+    for sid, entry in fdc_by_station.items():
+        assert expected_keys.issubset(entry.keys()), (sid, set(entry.keys()))

@@ -438,3 +438,25 @@ def test_empirical_drought_probs_and_day15_spread():
     sample = next(r for r in payload["stations"].values() if r.get("probs_seasonal"))
     assert len(sample["probs_seasonal"]) == 76
     assert sum(sample["probs_seasonal"][0]) == 100
+
+
+def test_backtest_seasonal_90d_snapshot_and_helper():
+    import gzip
+    from views.benchmark import _build_backtest_90d_drought_snapshot
+
+    path = REPO_ROOT / "benchmark" / "multi_basin" / "results" / "backtest_seasonal_90d.json.gz"
+    assert path.is_file()
+    assert path.stat().st_size < 500_000
+    payload = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+    assert payload["horizon_days"] == 90
+    assert len(payload["issue_dates"]) == 12
+    assert "2022-06-01" in payload["windows"]
+    w = payload["windows"]["2022-06-01"]
+    assert len(w["stations"]) >= 28
+
+    snap, td = _build_backtest_90d_drought_snapshot(payload, "2022-06-01", 60)
+    assert td == w["forecast_dates"][59]
+    assert len(snap) == len(w["stations"])
+    sample = next(iter(snap.values()))
+    assert sample["flow"] is not None and sample["p10"] <= sample["flow"] <= sample["p90"]
+    assert sample["is_live"] is False

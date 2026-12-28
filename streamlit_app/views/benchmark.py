@@ -908,6 +908,192 @@ def load_live_forecasts_90d() -> dict[str, Any] | None:
         return None
 
 
+SEASONAL_90D_BT_KEY = "regional_lstm_200_90d"
+SEASONAL_90D_BT_LABEL = "Regional LSTM 200 (90d ESP)"
+
+
+@st.cache_data(show_spinner=False)
+def _load_backtest_seasonal_90d_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "backtest_seasonal_90d.json.gz"
+    return json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+
+
+def load_backtest_seasonal_90d() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "backtest_seasonal_90d.json.gz"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_backtest_seasonal_90d_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+def _build_backtest_90d_drought_snapshot(
+    bt_90d_payload: dict[str, Any],
+    issue_date: str,
+    lead_day: int,
+) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """Extract per station 90 day backtest forecast and actual flow for one issue & lead day."""
+    w = (bt_90d_payload.get("windows") or {}).get(issue_date)
+    if not w:
+        return {}, None
+    fcst_dates = w.get("forecast_dates") or []
+    idx = max(0, int(lead_day) - 1)
+    if idx >= len(fcst_dates):
+        return {}, None
+    td = str(fcst_dates[idx])
+    snap: dict[str, dict[str, Any]] = {}
+    for sid, rec in (w.get("stations") or {}).items():
+        p50_l = rec.get("p50") or []
+        p10_l = rec.get("p10") or []
+        p90_l = rec.get("p90") or []
+        obs_l = rec.get("obs") or []
+        fv = p50_l[idx] if idx < len(p50_l) else None
+        p10v = p10_l[idx] if idx < len(p10_l) else None
+        p90v = p90_l[idx] if idx < len(p90_l) else None
+        ov = obs_l[idx] if idx < len(obs_l) else None
+        snap[str(sid)] = {
+            "flow": float(fv) if fv is not None else None,
+            "p10": float(p10v) if p10v is not None else None,
+            "p90": float(p90v) if p90v is not None else None,
+            "observed": float(ov) if ov is not None else None,
+            "target_date": td,
+            "is_live": False,
+        }
+    return snap, td
+
+
+def _render_backtest_90d_hydrograph(
+    selected_id: str,
+    bt_90d_payload: dict[str, Any],
+    issue_date: str,
+    station_meta: dict[str, Any] | None = None,
+) -> None:
+    """Render 90 day backtest replay: Observed vs Regional LSTM 200 ESP vs Climatology."""
+    w = (bt_90d_payload.get("windows") or {}).get(issue_date) or {}
+    rec = (w.get("stations") or {}).get(selected_id)
+    fcst_dates = w.get("forecast_dates") or []
+    if not rec or not fcst_dates:
+        st.info("No 90 day backtest replay is available for this station and issue date.")
+        return
+
+    nwp_days = int(bt_90d_payload.get("nwp_days", 14))
+    st.subheader(f"90 day backtest replay (issued {issue_date})", anchor=False)
+    c1, c2, c3, c_scale = st.columns([1.0, 1.2, 1.15, 1.0])
+    show_clim = c1.checkbox("Climatology", value=True, key="bt90_show_clim")
+    show_band = c2.checkbox("p10 to p90 band", value=True, key="bt90_show_band")
+    show_thresh = c3.checkbox("Monthly Q05 / Q25", value=True, key="bt90_show_thresh")
+    y_scale_label = (
+        c_scale.segmented_control(
+            "Y scale",
+            ["Linear", "Log"],
+            default="Linear",
+            label_visibility="collapsed",
+            key="bt90_hydrograph_yscale",
+        )
+        or "Linear"
+    )
+    use_log = y_scale_label == "Log"
+
+    def _safe(v: float) -> float:
+        return max(float(v), 1e-3) if use_log else float(v)
+
+    obs_lbl = "Observed (actual)"
+    d14_lbl = "Days 1 to 14 (obs weather)"
+    esp_lbl = "Days 15 to 90 (ESP 11yr)"
+    clim_lbl = "Climatology (2012 to 2019)"
+    band_lbl = "p10 to p90 band"
+    q05_lbl = "Monthly Q05 (Crise)"
+    q25_lbl = "Monthly Q25 (Vigilance)"
+
+    p10s = rec.get("p10") or []
+    p50s = rec.get("p50") or []
+    p90s = rec.get("p90") or []
+    obss = rec.get("obs") or []
+    clims = rec.get("clim_p50") or []
+
+    line_rows: list[dict[str, Any]] = []
+    band_rows: list[dict[str, Any]] = []
+    for i, d_str in enumerate(fcst_dates):
+        if i < len(obss) and obss[i] is not None:
+            line_rows.append({"date": str(d_str), "flow": _safe(float(obss[i])), "series": obs_lbl})
+        if i < len(p50s) and p50s[i] is not None:
+            lbl = d14_lbl if i < nwp_days else esp_lbl
+            line_rows.append({"date": str(d_str), "flow": _safe(float(p50s[i])), "series": lbl})
+        if show_clim and i < len(clims) and clims[i] is not None:
+            line_rows.append({"date": str(d_str), "flow": _safe(float(clims[i])), "series": clim_lbl})
+        if show_band and i < len(p10s) and i < len(p90s) and p10s[i] is not None and p90s[i] is not None:
+            band_rows.append({"date": str(d_str), "p10": _safe(float(p10s[i])), "p90": _safe(float(p90s[i])), "series": band_lbl})
+
+    if len(fcst_dates) > nwp_days and len(p50s) > nwp_days and p50s[nwp_days - 1] is not None:
+        line_rows.append({"date": str(fcst_dates[nwp_days - 1]), "flow": _safe(float(p50s[nwp_days - 1])), "series": esp_lbl})
+
+    monthly_q = (station_meta or {}).get("monthly_q") or {}
+    if show_thresh and monthly_q:
+        for d_str in fcst_dates:
+            m_key = str(int(str(d_str).split("-")[1]))
+            mv = monthly_q.get(m_key)
+            if mv and len(mv) >= 4:
+                line_rows.append({"date": str(d_str), "flow": _safe(float(mv[0])), "series": q05_lbl})
+                line_rows.append({"date": str(d_str), "flow": _safe(float(mv[3])), "series": q25_lbl})
+
+    color_domain = [obs_lbl, d14_lbl, esp_lbl, clim_lbl, q05_lbl, q25_lbl, band_lbl]
+    color_range = ["#22D3EE", "#A855F7", "#F59E0B", "#94A3B8", "#EF4444", "#CBD5E1", "#F59E0B"]
+    dash_domain = [obs_lbl, d14_lbl, esp_lbl, clim_lbl, q05_lbl, q25_lbl]
+    dash_range = [[1, 0], [1, 0], [1, 0], [5, 4], [4, 3], [4, 3]]
+
+    flow_title = "River flow (m³/s, log)" if use_log else "River flow (m³/s)"
+    y_scale = alt.Scale(type="log", zero=False) if use_log else alt.Scale(zero=False)
+    color_enc = alt.Color(
+        "series:N",
+        scale=alt.Scale(domain=color_domain, range=color_range),
+        legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
+    )
+    layers: list[alt.Chart] = []
+    if band_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=band_rows))
+            .mark_area(opacity=0.22, clip=True)
+            .encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", tickCount=10)),
+                y=alt.Y("p10:Q", title=flow_title, scale=y_scale),
+                y2="p90:Q",
+                color=color_enc,
+            )
+        )
+    if line_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=line_rows))
+            .mark_line(strokeWidth=2.1, clip=True)
+            .encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", tickCount=10)),
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
+                color=color_enc,
+                strokeDash=alt.StrokeDash("series:N", scale=alt.Scale(domain=dash_domain, range=dash_range), legend=None),
+                tooltip=[
+                    alt.Tooltip("date:T", title="Date"),
+                    alt.Tooltip("series:N", title="Series"),
+                    alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+                ],
+            )
+        )
+    if len(fcst_dates) >= nwp_days:
+        layers.append(
+            alt.Chart(alt.Data(values=[{"d": str(fcst_dates[nwp_days - 1])}]))
+            .mark_rule(color="#F59E0B", strokeDash=[3, 3], strokeWidth=1.3)
+            .encode(x=alt.X("d:T"), tooltip=[alt.Tooltip("d:T", title="Day 14 (Weather | ESP)")])
+        )
+    chart = (layers[0] if len(layers) == 1 else alt.layer(*layers)).properties(width="container", height=330)
+    st.altair_chart(chart, width="stretch")
+    st.caption(
+        "Quarterly historical replay using Regional LSTM 200. Days 1 to 14 use observed weather as a "
+        "forecast proxy; days 15 to 90 roll autoregressively over 11 historical French climate years "
+        "(2011 to 2021) compared against actual river flow and 2012 to 2019 seasonal climatology."
+    )
+
+
 @st.cache_data(show_spinner=False)
 def _load_seasonal_90d_eval_cached(mtime_ns: int, size: int) -> dict[str, Any]:
     del mtime_ns, size
@@ -2702,6 +2888,7 @@ def RenderBenchmark() -> None:
         hydro_df = load_backtest_hydrographs()
         live_payload = load_live_forecasts()
         live_90d_payload = load_live_forecasts_90d()
+        bt_90d_payload = load_backtest_seasonal_90d()
         vigieau_zones = load_vigieau_zones()
         show_vigieau_zones = False
 
@@ -2723,6 +2910,8 @@ def RenderBenchmark() -> None:
             "timestral_28m_zs",
             OBSERVED_KEY,
         ]
+        if bt_90d_payload is not None:
+            hist_model_opts.insert(0, SEASONAL_90D_BT_KEY)
         col_ctrl, col_map = st.columns([1.0, 2.7], gap="medium")
 
         drought_snapshot: dict[str, dict[str, Any]] | None = None
@@ -2839,36 +3028,70 @@ def RenderBenchmark() -> None:
                             live_90d_payload=live_90d_payload,
                         )
                     elif hydro_df is not None:
-                        issue_dates_all = sorted(hydro_df["issued_at"].unique().tolist())
-                        default_issue = _default_low_flow_issue_date(hydro_df, stations_by_id)
-                        if st.session_state.get("drought_map_issue") not in issue_dates_all:
-                            st.session_state["drought_map_issue"] = default_issue or issue_dates_all[-1]
-
                         st.markdown("**Modèle**")
+                        if st.session_state.get("drought_map_model") not in hist_model_opts:
+                            st.session_state["drought_map_model"] = "ensemble_3fam_global"
                         chosen_map_model = st.selectbox(
                             "Map model",
                             options=hist_model_opts,
-                            format_func=lambda k: "Observed (actual)" if k == OBSERVED_KEY else MODEL_LABELS[k],
+                            format_func=lambda k: (
+                                "Observed (actual)"
+                                if k == OBSERVED_KEY
+                                else (SEASONAL_90D_BT_LABEL if k == SEASONAL_90D_BT_KEY else MODEL_LABELS[k])
+                            ),
                             key="drought_map_model",
                             label_visibility="collapsed",
                         )
-                        st.markdown("**Date d'émission (Instant prévu)**")
-                        chosen_issue = st.selectbox(
-                            "Issue date",
-                            options=issue_dates_all,
-                            key="drought_map_issue",
-                            label_visibility="collapsed",
-                        )
-                        chosen_lead_map = st.slider(
-                            "Échéance de prévision (jours)",
-                            min_value=1,
-                            max_value=14,
-                            value=7,
-                            key="drought_map_lead",
-                        )
-                        drought_snapshot, target_date_txt = _build_drought_snapshot(
-                            hydro_df, chosen_issue, chosen_lead_map, chosen_map_model
-                        )
+                        if chosen_map_model == SEASONAL_90D_BT_KEY and bt_90d_payload is not None:
+                            bt_issues = list(bt_90d_payload.get("issue_dates") or [])
+                            if st.session_state.get("drought_bt90_issue") not in bt_issues:
+                                st.session_state["drought_bt90_issue"] = "2022-06-01" if "2022-06-01" in bt_issues else bt_issues[0]
+                            st.markdown("**Date d'émission (trimestrielle)**")
+                            chosen_issue = st.selectbox(
+                                "Issue date (90d)",
+                                options=bt_issues,
+                                key="drought_bt90_issue",
+                                label_visibility="collapsed",
+                            )
+                            if "drought_bt90_lead" not in st.session_state:
+                                st.session_state["drought_bt90_lead"] = 30
+                            chosen_lead_map = st.slider(
+                                "Échéance de prévision (jours)",
+                                min_value=1,
+                                max_value=int(bt_90d_payload.get("horizon_days", 90)),
+                                key="drought_bt90_lead",
+                            )
+                            st.caption(
+                                "Days 1 to 14: observed weather proxy."
+                                if chosen_lead_map <= 14
+                                else "Days 15 to 90: 11 year historical ESP (2011 to 2021)."
+                            )
+                            drought_snapshot, target_date_txt = _build_backtest_90d_drought_snapshot(
+                                bt_90d_payload, chosen_issue, chosen_lead_map
+                            )
+                        else:
+                            issue_dates_all = sorted(hydro_df["issued_at"].unique().tolist())
+                            default_issue = _default_low_flow_issue_date(hydro_df, stations_by_id)
+                            if st.session_state.get("drought_map_issue") not in issue_dates_all:
+                                st.session_state["drought_map_issue"] = default_issue or issue_dates_all[-1]
+
+                            st.markdown("**Date d'émission (Instant prévu)**")
+                            chosen_issue = st.selectbox(
+                                "Issue date",
+                                options=issue_dates_all,
+                                key="drought_map_issue",
+                                label_visibility="collapsed",
+                            )
+                            chosen_lead_map = st.slider(
+                                "Échéance de prévision (jours)",
+                                min_value=1,
+                                max_value=14,
+                                value=7,
+                                key="drought_map_lead",
+                            )
+                            drought_snapshot, target_date_txt = _build_drought_snapshot(
+                                hydro_df, chosen_issue, chosen_lead_map, chosen_map_model
+                            )
 
                 if color_mode == "drought" and (use_live_source or hydro_df is not None):
                     st.divider()
@@ -2907,7 +3130,9 @@ def RenderBenchmark() -> None:
         with col_map:
             if color_mode == "drought" and target_date_txt:
                 model_txt = (
-                    "Observed (actual)" if chosen_map_model == OBSERVED_KEY else MODEL_LABELS[chosen_map_model]
+                    "Observed (actual)"
+                    if chosen_map_model == OBSERVED_KEY
+                    else (SEASONAL_90D_BT_LABEL if chosen_map_model == SEASONAL_90D_BT_KEY else MODEL_LABELS[chosen_map_model])
                 )
                 banner_prefix = "Prévision en direct" if use_live_source else "Prévision"
                 hz_tag = ""
@@ -3076,6 +3301,10 @@ def RenderBenchmark() -> None:
                 live_payload,
                 station_meta=meta,
                 live_90d_payload=live_90d_payload,
+            )
+        elif not use_live_source and chosen_map_model == SEASONAL_90D_BT_KEY and bt_90d_payload is not None:
+            _render_backtest_90d_hydrograph(
+                selected_id, bt_90d_payload, chosen_issue, station_meta=meta
             )
         elif hydro_df is not None:
             _render_station_hydrograph(selected_id, hydro_df, station_meta=meta)

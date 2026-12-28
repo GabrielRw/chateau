@@ -274,21 +274,30 @@ def build_benchmark_map_deck(
             level = classify_drought_level(flow_val, s)
             if allowed_levels is not None and level not in allowed_levels:
                 continue
-            obs_level = classify_drought_level(obs_val, s)
             flow_txt = f"{flow_val:.2f} m³/s" if flow_val is not None else "No data"
             band_txt = (
                 f" (p10 {p10_val:.2f} to p90 {p90_val:.2f})"
                 if p10_val is not None and p90_val is not None
                 else ""
             )
-            obs_txt = f"{obs_val:.2f} m³/s ({obs_level})" if obs_val is not None else "No data"
+            if obs_val is not None:
+                obs_level = classify_drought_level(obs_val, s)
+                obs_line = f"Observed on target date: {obs_val:.2f} m³/s ({obs_level})<br/>"
+            elif snap.get("last_observed_flow") is not None:
+                last_date_txt = snap.get("last_observed_date") or "recent"
+                obs_line = (
+                    f"Last Hub'Eau reading: {float(snap['last_observed_flow']):.2f} m³/s "
+                    f"({last_date_txt})<br/>"
+                )
+            else:
+                obs_line = "Observed on target date: No data<br/>"
             q25_txt = f"{float(s['q25_train']):.2f}" if s.get("q25_train") is not None else "n/a"
             q05_txt = f"{float(s['q05_train']):.2f}" if s.get("q05_train") is not None else "n/a"
             dot_color = DROUGHT_RGB.get(level, DROUGHT_RGB["No data"])
             tooltip_body = (
                 f"Status: <b>{level}</b> · {rlabel} · {sid}<br/>"
                 f"Shown flow: {flow_txt}{band_txt}<br/>"
-                f"Observed on target date: {obs_txt}<br/>"
+                f"{obs_line}"
                 f"2012 to 2019 proxies: Q25={q25_txt}, Q05={q05_txt} m³/s"
             )
         elif color_mode == "gain":
@@ -489,6 +498,321 @@ def load_backtest_hydrographs() -> pd.DataFrame | None:
         return None
     st_info = path.stat()
     return _load_backtest_hydrographs_cached(st_info.st_mtime_ns, st_info.st_size)
+
+
+LIVE_FORECAST_MODELS: tuple[str, ...] = (
+    "regional_lstm",
+    "hybrid_gr6j_residual",
+    "gr6j_cemaneige",
+    "gr6j_assimilated",
+)
+
+
+@st.cache_data(show_spinner=False)
+def _load_live_forecasts_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "live_forecasts_latest.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_live_forecasts() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "live_forecasts_latest.json"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_live_forecasts_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+def _build_live_drought_snapshot(
+    live_payload: dict[str, Any],
+    lead_day: int,
+    model_key: str,
+) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """Extract per station live forecast flow and latest observed metadata for one lead day."""
+    idx = max(0, int(lead_day) - 1)
+    stations_map = live_payload.get("stations") or {}
+    snap: dict[str, dict[str, Any]] = {}
+    target_date: str | None = None
+    for sid, entry in stations_map.items():
+        fcst_dates = entry.get("forecast_dates") or []
+        if idx >= len(fcst_dates):
+            continue
+        td = str(fcst_dates[idx])
+        if target_date is None:
+            target_date = td
+        model_data = (entry.get("forecasts") or {}).get(model_key) or {}
+        p50_list = model_data.get("p50") or []
+        p10_list = model_data.get("p10") or []
+        p90_list = model_data.get("p90") or []
+        flow_val = p50_list[idx] if idx < len(p50_list) else None
+        p10_val = p10_list[idx] if idx < len(p10_list) else None
+        p90_val = p90_list[idx] if idx < len(p90_list) else None
+        snap[str(sid)] = {
+            "flow": float(flow_val) if flow_val is not None else None,
+            "p10": float(p10_val) if p10_val is not None else None,
+            "p90": float(p90_val) if p90_val is not None else None,
+            "observed": None,
+            "last_observed_flow": entry.get("last_observed_flow_m3s"),
+            "last_observed_date": entry.get("last_observed_date"),
+            "target_date": td,
+        }
+    return snap, target_date
+
+
+def _render_live_station_hydrograph(
+    selected_id: str,
+    live_payload: dict[str, Any],
+    station_meta: dict[str, Any] | None = None,
+) -> None:
+    """Render the last 30 days of Hub'Eau observations and the next 14 days of live forecasts."""
+    entry = (live_payload.get("stations") or {}).get(selected_id)
+    if not entry:
+        st.info("No live forecast data is available for this station yet.")
+        return
+
+    issued_at = str(live_payload.get("issued_at", ""))
+    st.subheader("Live 14 day hydrograph (Hub'Eau + OpenMeteo)", anchor=False)
+    st.caption(
+        f"Issued on {issued_at}. Past 30 days from Hub'Eau Hydrometrie (daily QmnJ), "
+        "next 14 days forced with today's OpenMeteo forecast. "
+        "Daily CPU workflow runs Regional LSTM, Hybrid GR6J, GR6J CemaNeige, and GR6J assim."
+    )
+
+    c1, c2, c3, c4, c5, c6, c_scale = st.columns([1.0, 1.15, 1.05, 1.15, 1.0, 1.15, 1.0])
+    show_obs = c1.checkbox("Observed", value=True, key="live_show_observed")
+    show_lstm = c2.checkbox("Regional LSTM", value=True, key="live_show_regional_lstm")
+    show_hybrid = c3.checkbox("Hybrid GR6J", value=False, key="live_show_hybrid_gr6j_residual")
+    show_gr6j = c4.checkbox("GR6J CemaNeige", value=True, key="live_show_gr6j_cemaneige")
+    show_gr6j_assim = c5.checkbox("GR6J assim.", value=False, key="live_show_gr6j_assimilated")
+    show_band = c6.checkbox("p10 to p90 band", value=True, key="live_show_band")
+    y_scale_label = (
+        c_scale.segmented_control(
+            "Y scale",
+            ["Linear", "Log"],
+            default="Linear",
+            label_visibility="collapsed",
+            key="live_hydrograph_yscale",
+        )
+        or "Linear"
+    )
+    use_log = y_scale_label == "Log"
+
+    q20_val = (
+        float(station_meta["q20_train"])
+        if station_meta is not None and station_meta.get("q20_train") is not None
+        else None
+    )
+    show_q20 = (
+        st.checkbox(
+            f"Q20 low flow threshold ({q20_val:.2f} m³/s, 2012 to 2019)",
+            value=True,
+            key="live_show_q20_threshold",
+        )
+        if q20_val is not None
+        else False
+    )
+
+    selected_models: list[str] = []
+    for key, flag in (
+        ("regional_lstm", show_lstm),
+        ("hybrid_gr6j_residual", show_hybrid),
+        ("gr6j_cemaneige", show_gr6j),
+        ("gr6j_assimilated", show_gr6j_assim),
+    ):
+        if flag:
+            selected_models.append(key)
+
+    if not show_obs and not selected_models:
+        st.info("Tick at least one curve above to display the live hydrograph.")
+        return
+
+    def _safe_flow(v: float) -> float:
+        return max(float(v), 1e-3) if use_log else float(v)
+
+    hist = entry.get("history") or {}
+    hist_dates = hist.get("dates") or []
+    hist_flows = hist.get("flow_m3s") or []
+    hist_precip = hist.get("precip_mm") or []
+    fcst_dates = entry.get("forecast_dates") or []
+    fcst_precip = entry.get("forecast_precip_mm") or []
+    forecasts_map = entry.get("forecasts") or {}
+
+    band_models = (
+        [m for m in selected_models if m in ("regional_lstm", "hybrid_gr6j_residual")]
+        if show_band
+        else []
+    )
+    band_labels = [f"{MODEL_LABELS[m]} band" for m in band_models]
+
+    obs_label = "Observed (Hub'Eau)"
+    line_domain: list[str] = []
+    line_colors: list[str] = []
+    dash_patterns: list[list[int]] = []
+    if show_obs:
+        line_domain.append(obs_label)
+        line_colors.append("#22D3EE")
+        dash_patterns.append([1, 0])
+    for m in selected_models:
+        label = MODEL_LABELS[m]
+        line_domain.append(label)
+        line_colors.append(MODEL_COLORS[label])
+        if m == "gr6j_cemaneige":
+            dash_patterns.append([2, 3])
+        elif m == "gr6j_assimilated":
+            dash_patterns.append([8, 3])
+        else:
+            dash_patterns.append([1, 0] if m == "regional_lstm" else [6, 3])
+
+    color_domain = list(line_domain)
+    color_range = list(line_colors)
+    for m, blabel in zip(band_models, band_labels):
+        color_domain.append(blabel)
+        color_range.append(MODEL_COLORS[MODEL_LABELS[m]])
+
+    line_rows: list[dict[str, Any]] = []
+    if show_obs:
+        for d_str, val in zip(hist_dates, hist_flows):
+            if val is not None and np.isfinite(val):
+                line_rows.append({"date": str(d_str), "flow": _safe_flow(float(val)), "series": obs_label})
+
+    band_values: list[dict[str, Any]] = []
+    band_edge_rows: list[dict[str, Any]] = []
+    for m in selected_models:
+        md = forecasts_map.get(m) or {}
+        p50s = md.get("p50") or []
+        for d_str, val in zip(fcst_dates, p50s):
+            if val is not None and np.isfinite(val):
+                line_rows.append({"date": str(d_str), "flow": _safe_flow(float(val)), "series": MODEL_LABELS[m]})
+    for m, blabel in zip(band_models, band_labels):
+        md = forecasts_map.get(m) or {}
+        p10s = md.get("p10") or []
+        p90s = md.get("p90") or []
+        for d_str, v10, v90 in zip(fcst_dates, p10s, p90s):
+            if v10 is not None and v90 is not None and np.isfinite(v10) and np.isfinite(v90):
+                s10 = _safe_flow(float(v10))
+                s90 = _safe_flow(float(v90))
+                band_values.append({"date": str(d_str), "p10": s10, "p90": s90, "series": blabel})
+                band_edge_rows.append({"date": str(d_str), "flow": s10, "series": blabel, "edge": "p10"})
+                band_edge_rows.append({"date": str(d_str), "flow": s90, "series": blabel, "edge": "p90"})
+
+    if not line_rows and not band_values:
+        st.info("No finite flow values are available for the selected live curves.")
+        return
+
+    flow_title = "River flow (m³/s, log)" if use_log else "River flow (m³/s)"
+    y_scale = alt.Scale(type="log", zero=False) if use_log else alt.Scale(zero=False)
+    color_enc = alt.Color(
+        "series:N",
+        scale=alt.Scale(domain=color_domain, range=color_range),
+        legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
+    )
+    band_opacity = 0.28 if len(band_models) == 1 else 0.18
+    layers: list[alt.Chart] = []
+    if band_values:
+        layers.append(
+            alt.Chart(alt.Data(values=band_values))
+            .mark_area(opacity=band_opacity, clip=True)
+            .encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", tickCount=8)),
+                y=alt.Y("p10:Q", title=flow_title, scale=y_scale),
+                y2="p90:Q",
+                color=color_enc,
+            )
+        )
+        layers.append(
+            alt.Chart(alt.Data(values=band_edge_rows))
+            .mark_line(strokeWidth=1.0, opacity=0.75, strokeDash=[3, 2], clip=True)
+            .encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", tickCount=8)),
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
+                color=alt.Color("series:N", scale=alt.Scale(domain=color_domain, range=color_range), legend=None),
+                detail="edge:N",
+            )
+        )
+    if line_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=line_rows))
+            .mark_line(point=alt.OverlayMarkDef(size=24), strokeWidth=2.3, clip=True)
+            .encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", tickCount=8)),
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
+                color=color_enc,
+                strokeDash=alt.StrokeDash("series:N", scale=alt.Scale(domain=line_domain, range=dash_patterns), legend=None),
+                tooltip=[
+                    alt.Tooltip("date:T", title="Date"),
+                    alt.Tooltip("series:N", title="Series"),
+                    alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+                ],
+            )
+        )
+    if issued_at:
+        layers.append(
+            alt.Chart(alt.Data(values=[{"issued": issued_at}]))
+            .mark_rule(color="#94A3B8", strokeDash=[5, 4], strokeWidth=1.4)
+            .encode(
+                x=alt.X("issued:T"),
+                tooltip=[alt.Tooltip("issued:T", title="Forecast issue date")],
+            )
+        )
+    if show_q20 and q20_val is not None:
+        layers.append(
+            alt.Chart(alt.Data(values=[{"q20": _safe_flow(float(q20_val))}]))
+            .mark_rule(color="#EF4444", strokeDash=[4, 4], strokeWidth=1.6)
+            .encode(
+                y=alt.Y("q20:Q", title=flow_title, scale=y_scale),
+                tooltip=[alt.Tooltip("q20:Q", title="Q20 threshold (m³/s)", format=".2f")],
+            )
+        )
+
+    chart = (layers[0] if len(layers) == 1 else alt.layer(*layers)).properties(width="container", height=320)
+    st.altair_chart(chart, width="stretch")
+
+    last_obs_date = entry.get("last_observed_date")
+    last_obs_flow = entry.get("last_observed_flow_m3s")
+    rain_sum = sum(float(x) for x in fcst_precip if x is not None and np.isfinite(x))
+    meta_parts = []
+    if last_obs_date and last_obs_flow is not None:
+        meta_parts.append(f"Last Hub'Eau observation: **{float(last_obs_flow):.2f} m³/s** on {last_obs_date}")
+    else:
+        meta_parts.append("No recent Hub'Eau observation available")
+    meta_parts.append(f"Forecast rain (next 14 days): **{rain_sum:.1f} mm**")
+    if band_models:
+        meta_parts.append("Shaded p10 to p90 bands: " + ", ".join(MODEL_LABELS[m] for m in band_models))
+    st.caption(" · ".join(meta_parts))
+
+    csv_rows: list[dict[str, Any]] = []
+    for i, d_str in enumerate(hist_dates):
+        csv_rows.append(
+            {
+                "date": d_str,
+                "kind": "observed_history",
+                "observed_m3s": hist_flows[i] if i < len(hist_flows) else None,
+                "precip_mm": hist_precip[i] if i < len(hist_precip) else None,
+            }
+        )
+    for i, d_str in enumerate(fcst_dates):
+        row_out: dict[str, Any] = {
+            "date": d_str,
+            "kind": "live_forecast",
+            "observed_m3s": None,
+            "precip_mm": fcst_precip[i] if i < len(fcst_precip) else None,
+        }
+        for m in LIVE_FORECAST_MODELS:
+            md = forecasts_map.get(m) or {}
+            for q in ("p10", "p50", "p90"):
+                vals = md.get(q) or []
+                row_out[f"{m}_{q}"] = vals[i] if i < len(vals) else None
+        csv_rows.append(row_out)
+    st.download_button(
+        "Download live forecast (CSV)",
+        data=pd.DataFrame(csv_rows).to_csv(index=False).encode("utf-8"),
+        file_name=f"chateau_{selected_id}_live_{issued_at}.csv",
+        mime="text/csv",
+        key=f"download_live_{selected_id}",
+    )
 
 
 def _kge_score(obs: np.ndarray, sim: np.ndarray) -> float | None:
@@ -1498,6 +1822,7 @@ def RenderBenchmark() -> None:
         station_ids = [s["station_id"] for s in stations]
         valid_ids = set(station_ids)
         hydro_df = load_backtest_hydrographs()
+        live_payload = load_live_forecasts()
 
         color_mode_map = {
             "Drought forecast (1 to 14d)": "drought",
@@ -1505,7 +1830,7 @@ def RenderBenchmark() -> None:
             "Ensemble vs GR6J gain": "gain",
             "Low flow KGE": "low_kge",
         }
-        model_opts = [
+        hist_model_opts = [
             "ensemble_3fam_global",
             "regional_lstm",
             "timestral_28m_seq_more_win_no_noise",
@@ -1524,10 +1849,20 @@ def RenderBenchmark() -> None:
         chosen_issue = ""
         chosen_lead_map = 7
         chosen_map_model = "ensemble_3fam_global"
+        use_live_source = False
 
         with col_ctrl:
             with st.container(border=True):
                 st.markdown("**Paramètres de la carte**")
+                if live_payload is not None:
+                    source_choice = st.radio(
+                        "Source",
+                        ["Live forecast (today + 14d)", "Historical backtest (2024 to 2025)"],
+                        index=0,
+                        key="benchmark_map_source",
+                    )
+                    use_live_source = source_choice.startswith("Live")
+                    st.divider()
                 color_label = st.radio(
                     "Map view",
                     list(color_mode_map.keys()),
@@ -1537,7 +1872,7 @@ def RenderBenchmark() -> None:
                 )
                 color_mode = color_mode_map[color_label]
 
-                if color_mode == "drought" and hydro_df is not None:
+                if color_mode == "drought" and (use_live_source or hydro_df is not None):
                     st.divider()
                     st.markdown("**Seuils de vigilance**")
                     allowed_levels = set()
@@ -1564,36 +1899,62 @@ def RenderBenchmark() -> None:
                                 allowed_levels.add(lvl)
 
                     st.divider()
-                    issue_dates_all = sorted(hydro_df["issued_at"].unique().tolist())
-                    default_issue = _default_low_flow_issue_date(hydro_df, stations_by_id)
-                    if st.session_state.get("drought_map_issue") not in issue_dates_all:
-                        st.session_state["drought_map_issue"] = default_issue or issue_dates_all[-1]
+                    if use_live_source and live_payload is not None:
+                        available_live_models = [
+                            m for m in LIVE_FORECAST_MODELS if m in (live_payload.get("models") or LIVE_FORECAST_MODELS)
+                        ]
+                        if st.session_state.get("live_map_model") not in available_live_models:
+                            st.session_state["live_map_model"] = available_live_models[0]
+                        st.markdown("**Modèle**")
+                        chosen_map_model = st.selectbox(
+                            "Live map model",
+                            options=available_live_models,
+                            format_func=lambda k: MODEL_LABELS[k],
+                            key="live_map_model",
+                            label_visibility="collapsed",
+                        )
+                        chosen_issue = str(live_payload.get("issued_at", ""))
+                        chosen_lead_map = st.slider(
+                            "Échéance de prévision (jours)",
+                            min_value=1,
+                            max_value=int(live_payload.get("horizon_days", 14)),
+                            value=1,
+                            key="live_map_lead",
+                        )
+                        drought_snapshot, target_date_txt = _build_live_drought_snapshot(
+                            live_payload, chosen_lead_map, chosen_map_model
+                        )
+                    elif hydro_df is not None:
+                        issue_dates_all = sorted(hydro_df["issued_at"].unique().tolist())
+                        default_issue = _default_low_flow_issue_date(hydro_df, stations_by_id)
+                        if st.session_state.get("drought_map_issue") not in issue_dates_all:
+                            st.session_state["drought_map_issue"] = default_issue or issue_dates_all[-1]
 
-                    st.markdown("**Modèle**")
-                    chosen_map_model = st.selectbox(
-                        "Map model",
-                        options=model_opts,
-                        format_func=lambda k: "Observed (actual)" if k == OBSERVED_KEY else MODEL_LABELS[k],
-                        key="drought_map_model",
-                        label_visibility="collapsed",
-                    )
-                    st.markdown("**Date d'émission (Instant prévu)**")
-                    chosen_issue = st.selectbox(
-                        "Issue date",
-                        options=issue_dates_all,
-                        key="drought_map_issue",
-                        label_visibility="collapsed",
-                    )
-                    chosen_lead_map = st.slider(
-                        "Échéance de prévision (jours)",
-                        min_value=1,
-                        max_value=14,
-                        value=7,
-                        key="drought_map_lead",
-                    )
-                    drought_snapshot, target_date_txt = _build_drought_snapshot(
-                        hydro_df, chosen_issue, chosen_lead_map, chosen_map_model
-                    )
+                        st.markdown("**Modèle**")
+                        chosen_map_model = st.selectbox(
+                            "Map model",
+                            options=hist_model_opts,
+                            format_func=lambda k: "Observed (actual)" if k == OBSERVED_KEY else MODEL_LABELS[k],
+                            key="drought_map_model",
+                            label_visibility="collapsed",
+                        )
+                        st.markdown("**Date d'émission (Instant prévu)**")
+                        chosen_issue = st.selectbox(
+                            "Issue date",
+                            options=issue_dates_all,
+                            key="drought_map_issue",
+                            label_visibility="collapsed",
+                        )
+                        chosen_lead_map = st.slider(
+                            "Échéance de prévision (jours)",
+                            min_value=1,
+                            max_value=14,
+                            value=7,
+                            key="drought_map_lead",
+                        )
+                        drought_snapshot, target_date_txt = _build_drought_snapshot(
+                            hydro_df, chosen_issue, chosen_lead_map, chosen_map_model
+                        )
 
                 st.divider()
                 st.markdown("**Fond de carte**")
@@ -1614,11 +1975,12 @@ def RenderBenchmark() -> None:
                 model_txt = (
                     "Observed (actual)" if chosen_map_model == OBSERVED_KEY else MODEL_LABELS[chosen_map_model]
                 )
+                banner_prefix = "Prévision en direct" if use_live_source else "Prévision"
                 st.markdown(
                     "<div style='background:#0f172a;color:#f8fafc;padding:8px 14px;border-radius:8px;"
                     "margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;"
                     "flex-wrap:wrap;gap:8px;font-size:14px;'>"
-                    f"<span><b>Prévision · Instant prévu : {target_date_txt}</b> "
+                    f"<span><b>{banner_prefix} · Instant prévu : {target_date_txt}</b> "
                     f"(émis le {chosen_issue}, +{chosen_lead_map} j)</span>"
                     f"<span style='background:#1e293b;padding:2px 9px;border-radius:999px;font-size:12px;'>"
                     f"{model_txt}</span></div>",
@@ -1733,7 +2095,9 @@ def RenderBenchmark() -> None:
         a4.metric("Karst", f"{meta['karst_frac']:.0%}", border=True)
         a5.metric("BFI", f"{meta['bfi']:.2f}", border=True)
 
-        if hydro_df is not None:
+        if use_live_source and live_payload is not None:
+            _render_live_station_hydrograph(selected_id, live_payload, station_meta=meta)
+        elif hydro_df is not None:
             _render_station_hydrograph(selected_id, hydro_df, station_meta=meta)
 
         st.subheader("Station metrics and KGE comparison", anchor=False)

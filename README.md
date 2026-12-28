@@ -48,16 +48,34 @@ See [benchmark/multi_basin/results/REPORT.md](benchmark/multi_basin/results/REPO
 | `gr6j_assimilated` | 0.687 | 0.603 | 0.602 | 0.799 | 0.799 | 0.00 | 3.55 | -1.263 | 30/30 | baseline |
 | `timestral_28m_zs` (zero shot) | 0.749 | 0.747 | 0.865 | 0.452 | 0.320 | 0.80 | 2.59 | 0.533 | 21/30 | 18/30 |
 | `timestral_28m_adapted` | 0.771 | 0.769 | 0.891 | 0.435 | 0.307 | 0.77 | 2.45 | **0.633** | 23/30 | 19/30 |
-| `regional_lstm` | 0.827 | **0.821** | **0.904** | **0.374** | **0.266** | 0.77 | **2.35** | 0.496 | 26/30 | **23/30** |
-| `hybrid_gr6j_residual` | **0.833** | 0.756 | 0.878 | 0.488 | 0.318 | 0.74 | 2.59 | 0.279 | 26/30 | 22/30 |
+| `timestral_28m_seq_more_win_no_noise` | 0.823 | 0.808 | 0.905 | 0.405 | 0.274 | 0.75 | 2.49 | 0.598 | 25/30 | 24/30 |
+| `regional_lstm` | 0.827 | 0.821 | 0.904 | 0.374 | 0.266 | 0.77 | **2.35** | 0.496 | 26/30 | 23/30 |
+| `hybrid_gr6j_residual` | 0.833 | 0.756 | 0.878 | 0.488 | 0.318 | 0.74 | 2.59 | 0.279 | 26/30 | 22/30 |
+| `ensemble_3fam_global` | **0.845** | **0.843** | **0.912** | **0.348** | **0.250** | 0.76 | 2.36 | 0.582 | **26/30** | **24/30** |
 
 Key takeaways and honest limits:
 
-* `regional_lstm` wins overall median NSE, log NSE, MAE, CRPS, peak timing error, and high flow KGE, and leads `alpine_snow`, `karst_groundwater`, and `large_mainstem` (with upstream gauges).
-* `hybrid_gr6j_residual` wins overall median KGE (`0.833`), `mediterranean_dry` (`0.695`), and `oceanic_pluvial` (`0.922`).
-* `timestral_28m_adapted` wins drought low flow KGE (`0.633` vs `0.533` zero shot, `0.496` LSTM, and `-1.263` assimilated GR6J) and reaches `0.875` KGE on observed oracle weather (highest of all 6 models).
-* GR6J still wins on specific basins: open loop `gr6j_cemaneige` beats `timestral_28m_zs` on 9/30 basins, `timestral_28m_adapted` on 7/30, and `regional_lstm` on 4/30 (`Y532501001`, `M068061010`, `J320571001`, `J272301001`), and beats both zero shot and adapted Timestral on the `mediterranean_dry` regime median.
+* `ensemble_3fam_global` blends `regional_lstm` (`54.7%`), `timestral_28m_seq_more_win_no_noise` (`39.8%`), and `hybrid_gr6j_residual` (`5.5%`) using convex validation pinball weights with split conformal calibration. It leads overall median NWP KGE (`0.845`), NSE (`0.843`), log NSE (`0.912`), MAE (`0.348`), CRPS (`0.250`), and observed weather KGE (`0.901`), beating `regional_lstm` on `19/30` basins and `timestral_28m_zs` on `28/30`, while lifting `mediterranean_dry` from `0.525` to `0.657`. Trade off: `alpine_snow` dropped from `0.847` (`regional_lstm`) to `0.788`.
+* `timestral_28m_seq_more_win_no_noise` (promoted standalone Timestral winner) wins `karst_groundwater` (`0.938`), `oceanic_pluvial` (`0.894`), and observed weather standalone KGE (`0.892`, CRPS `0.250`), beating `regional_lstm` on `17/30` basins.
+* `regional_lstm` wins peak timing (`2.35` d), `alpine_snow` (`0.847`), and `large_mainstem` (`0.866`).
+* `timestral_28m_adapted` wins drought low flow KGE among the 8 promoted models (`0.633`).
+* GR6J still wins on specific basins: open loop `gr6j_cemaneige` beats `timestral_28m_zs` on `9/30` basins, `timestral_28m_adapted` on `7/30`, `regional_lstm` on `4/30`, and `ensemble_3fam_global` on `4/30`.
 * Fairness caveat: GR6J used single point OpenMeteo forcing and Python `maxiter=40` KGE calibration rather than catchment averaged SAFRAN forcing or full `airGR` log NSE optimization; deterministic GR6J outputs have no interval (`coverage_80 = 0.00`).
+
+### Model iteration experiments (PRs #21 to #28)
+
+All ablations ran on the exact same 30 basin `CAMELS-FR` held out split (`2022-06-01` to `2025-11-30`):
+
+| Experiment | PR | NWP KGE ↑ | NWP CRPS ↓ | Low KGE ↑ | Obs KGE ↑ | Key finding and honest trade off |
+|---|---|---:|---:|---:|---:|---|
+| Log flow zero shot ablation | [#21](https://github.com/GabrielRw/chateau/pull/21) | 0.760 | 0.372 | n/a | 0.832 | Beat raw zero shot on `25/30` basins (`0.749` to `0.760`), worse CRPS (`0.320` to `0.372`). |
+| 14 day GRU `TimestralSeqAdapter` (`train28`) | [#22](https://github.com/GabrielRw/chateau/pull/22) | 0.790 | 0.302 | 0.633 | 0.873 | Strong jump over MLP adapter (`0.771`); NWP noise variant hit `0.639` Low KGE. |
+| GR6J physics fusion into `TimestralSeqAdapter` | [#23](https://github.com/GabrielRw/chateau/pull/23) | 0.820 | 0.283 | 0.607 | 0.881 | Beat pure `train28` on `24/30` basins and `regional_lstm` on `17/30`; peak timing rose to `2.75` d. |
+| Scale `TimestralSeqAdapter` to `train14` (3x data) | [#24](https://github.com/GabrielRw/chateau/pull/24) | 0.823 | 0.274 | 0.598 | 0.892 | **Promoted.** Best standalone Timestral; NWP noise hurt once data tripled (`0.819`, CRPS `0.314`). |
+| 3 family convex quantile ensemble | [#25](https://github.com/GabrielRw/chateau/pull/25) | **0.845** | 0.250 | 0.582 | **0.901** | **Promoted.** Global weights beat per regime (`0.843`); `4mod` hit `0.245` CRPS. |
+| Rank 8 LoRA v1 (`256`d, raw rain/temp) | [#26](https://github.com/GabrielRw/chateau/pull/26) | 0.803 | 0.351 | 0.469 | 0.847 | `+0.054` over zero shot and best `alpine_snow` (`0.864`), but high CRPS and short context. |
+| LoRA v1 inside 4 family ensemble | [#27](https://github.com/GabrielRw/chateau/pull/27) | 0.841 | 0.242 | 0.595 | 0.888 | Best log NSE (`0.918`) and tied best NWP CRPS (`0.242`); slightly lower median KGE than `3fam`. |
+| Rank 8 LoRA v2 (`512`d, hydro covariates) | [#28](https://github.com/GabrielRw/chateau/pull/28) | 0.808 | 0.275 | **0.671** | 0.854 | Beat v1 on `19/30`, **best Low KGE across all models (`0.671`)**; inside ensemble hit `0.336` MAE and `0.238` obs CRPS, KGE `0.826`. |
 
 ### Earlier hackathon single station figure (upstream PR 17)
 

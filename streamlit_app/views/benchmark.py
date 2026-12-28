@@ -24,8 +24,10 @@ MODEL_ORDER = [
     "gr6j_assimilated",
     "timestral_28m_zs",
     "timestral_28m_adapted",
+    "timestral_28m_seq_more_win_no_noise",
     "regional_lstm",
     "hybrid_gr6j_residual",
+    "ensemble_3fam_global",
 ]
 
 MODEL_LABELS = {
@@ -33,8 +35,10 @@ MODEL_LABELS = {
     "gr6j_assimilated": "GR6J assim.",
     "timestral_28m_zs": "Timestral ZS",
     "timestral_28m_adapted": "Timestral adapt.",
+    "timestral_28m_seq_more_win_no_noise": "Timestral Seq",
     "regional_lstm": "Regional LSTM",
     "hybrid_gr6j_residual": "Hybrid GR6J",
+    "ensemble_3fam_global": "Quantile Ensemble",
 }
 
 MODEL_COLORS = {
@@ -42,8 +46,10 @@ MODEL_COLORS = {
     "GR6J assim.": "#64748B",
     "Timestral ZS": "#38BDF8",
     "Timestral adapt.": "#0284C7",
+    "Timestral Seq": "#06B6D4",
     "Regional LSTM": "#22C55E",
     "Hybrid GR6J": "#F59E0B",
+    "Quantile Ensemble": "#A855F7",
 }
 
 REGIME_LABELS = {
@@ -86,6 +92,11 @@ def build_benchmark_map_deck(
         sid = s["station_id"]
         regime_key = s["regime"]
         rlabel = REGIME_LABELS.get(regime_key, regime_key)
+        ens_kge = (
+            float(piv_kge.loc[sid, "ensemble_3fam_global"])
+            if sid in piv_kge.index and "ensemble_3fam_global" in piv_kge.columns and pd.notna(piv_kge.loc[sid, "ensemble_3fam_global"])
+            else None
+        )
         lstm_kge = (
             float(piv_kge.loc[sid, "regional_lstm"])
             if sid in piv_kge.index and "regional_lstm" in piv_kge.columns and pd.notna(piv_kge.loc[sid, "regional_lstm"])
@@ -96,6 +107,7 @@ def build_benchmark_map_deck(
             if sid in piv_kge.index and "gr6j_cemaneige" in piv_kge.columns and pd.notna(piv_kge.loc[sid, "gr6j_cemaneige"])
             else None
         )
+        ens_txt = f"{ens_kge:.3f}" if ens_kge is not None else "n/a"
         lstm_txt = f"{lstm_kge:.3f}" if lstm_kge is not None else "n/a"
         gr6j_txt = f"{gr6j_kge:.3f}" if gr6j_kge is not None else "n/a"
         rows.append(
@@ -111,7 +123,7 @@ def build_benchmark_map_deck(
                 "tooltip_body": (
                     f"{rlabel} · {sid}<br/>"
                     f"Area: {float(s['area_km2']):.1f} km²<br/>"
-                    f"Regional LSTM KGE: {lstm_txt} · GR6J KGE: {gr6j_txt}"
+                    f"Ensemble KGE: {ens_txt} · LSTM KGE: {lstm_txt} · GR6J KGE: {gr6j_txt}"
                 ),
             }
         )
@@ -216,7 +228,9 @@ def build_benchmark_map_deck(
 
 
 HYDROGRAPH_MODELS = [
+    "ensemble_3fam_global",
     "regional_lstm",
+    "timestral_28m_seq_more_win_no_noise",
     "hybrid_gr6j_residual",
     "timestral_28m_adapted",
     "timestral_28m_zs",
@@ -385,7 +399,9 @@ LEAD_DAY_RANGES: dict[str, tuple[int, int] | None] = {
 }
 
 PROBABILISTIC_PRIORITY: tuple[str, ...] = (
+    "ensemble_3fam_global",
     "regional_lstm",
+    "timestral_28m_seq_more_win_no_noise",
     "hybrid_gr6j_residual",
     "timestral_28m_adapted",
     "timestral_28m_zs",
@@ -435,21 +451,25 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
         or lead_options[0]
     )
 
-    r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+    r1c1, r1c2, r1c3, r1c4, r1c5 = st.columns(5)
     show_obs = r1c1.checkbox("Observed", value=True, key="hydro_show_observed")
-    show_lstm = r1c2.checkbox("Regional LSTM", value=True, key="hydro_show_regional_lstm")
-    show_hybrid = r1c3.checkbox("Hybrid GR6J", value=False, key="hydro_show_hybrid_gr6j_residual")
-    show_ts_adp = r1c4.checkbox("Timestral adapt.", value=False, key="hydro_show_timestral_28m_adapted")
+    show_ens = r1c2.checkbox("Quantile Ensemble", value=True, key="hydro_show_ensemble_3fam_global")
+    show_lstm = r1c3.checkbox("Regional LSTM", value=False, key="hydro_show_regional_lstm")
+    show_ts_seq = r1c4.checkbox("Timestral Seq", value=False, key="hydro_show_timestral_28m_seq_more_win_no_noise")
+    show_hybrid = r1c5.checkbox("Hybrid GR6J", value=False, key="hydro_show_hybrid_gr6j_residual")
 
-    r2c1, r2c2, r2c3, r2c4 = st.columns(4)
-    show_ts_zs = r2c1.checkbox("Timestral ZS", value=False, key="hydro_show_timestral_28m_zs")
-    show_gr6j = r2c2.checkbox("GR6J CemaNeige", value=True, key="hydro_show_gr6j_cemaneige")
-    show_gr6j_assim = r2c3.checkbox("GR6J assim.", value=False, key="hydro_show_gr6j_assimilated")
-    show_band = r2c4.checkbox("p10 to p90 band", value=True, key="hydro_show_band")
+    r2c1, r2c2, r2c3, r2c4, r2c5 = st.columns(5)
+    show_ts_adp = r2c1.checkbox("Timestral adapt.", value=False, key="hydro_show_timestral_28m_adapted")
+    show_ts_zs = r2c2.checkbox("Timestral ZS", value=False, key="hydro_show_timestral_28m_zs")
+    show_gr6j = r2c3.checkbox("GR6J CemaNeige", value=True, key="hydro_show_gr6j_cemaneige")
+    show_gr6j_assim = r2c4.checkbox("GR6J assim.", value=False, key="hydro_show_gr6j_assimilated")
+    show_band = r2c5.checkbox("p10 to p90 band", value=True, key="hydro_show_band")
 
     selected_models: list[str] = []
     for key, flag in (
+        ("ensemble_3fam_global", show_ens),
         ("regional_lstm", show_lstm),
+        ("timestral_28m_seq_more_win_no_noise", show_ts_seq),
         ("hybrid_gr6j_residual", show_hybrid),
         ("timestral_28m_adapted", show_ts_adp),
         ("timestral_28m_zs", show_ts_zs),
@@ -462,8 +482,9 @@ def _render_station_hydrograph(selected_id: str, hydro_df: pd.DataFrame) -> None
     if not show_obs and not selected_models:
         if show_band:
             st.info(
-                "Tick at least one probabilistic model (Regional LSTM, Hybrid GR6J, "
-                "Timestral adapt., or Timestral ZS) to display the p10 to p90 band."
+                "Tick at least one probabilistic model (Quantile Ensemble, Regional LSTM, "
+                "Timestral Seq, Hybrid GR6J, Timestral adapt., or Timestral ZS) to display "
+                "the p10 to p90 band."
             )
         else:
             st.info("Tick at least one curve above to display the hydrograph.")
@@ -866,8 +887,10 @@ def RenderBenchmark() -> None:
                 "* **Past data fed at issue date `t0`**: open loop `GR6J CemaNeige` runs continuously "
                 "from weather since `2011` with no observed flow after `2019` calibration; "
                 "`GR6J assim.` updates its state from observed flow at `t0`; `Regional LSTM` sees "
-                "**180 days** of past flow, weather, and snow features; `Timestral 28M` (zero shot and "
-                "adapted) sees **1,024 days** of past flow.\n"
+                "**180 days** of past flow, weather, and snow features; `Timestral 28M` (zero shot, "
+                "adapted, and `Timestral Seq`) sees **1,024 days** of past flow; `Quantile Ensemble` "
+                "blends `Regional LSTM` (54.7%), `Timestral Seq` (39.8%), and `Hybrid GR6J` (5.5%) "
+                "with convex weights learned on `2020` to `2021` validation pinball loss.\n"
                 "* **Offline scope**: this app displays precomputed offline backtests. Changing the "
                 "forecast horizon or lookback windows requires rerunning inference locally."
             )

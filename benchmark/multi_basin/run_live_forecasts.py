@@ -1,14 +1,12 @@
-"""Fetch live Hub'Eau + OpenMeteo data and run daily 14 day CPU forecasts.
+"""Fetch live Hub'Eau + batched OpenMeteo data and run daily 14 day CPU forecasts.
 
-Uses only public, key free French/European APIs:
-  - Hub'Eau Hydrometrie (daily QmnJ river flow)
-  - OpenMeteo Archive + Forecast (daily precipitation & mean temperature)
-
-Models run on CPU from committed compact artifacts under benchmark/multi_basin/artifacts/:
-  - gr6j_cemaneige
-  - gr6j_assimilated
-  - regional_lstm
-  - hybrid_gr6j_residual
+Supports the full ~654 station CAMELS-FR network via spatial zero shot
+Regional LSTM (when stations_all.json is present), plus all 4 models on the
+30 preregistered benchmark stations:
+  - regional_lstm (all ~654 stations)
+  - hybrid_gr6j_residual (30 benchmark stations)
+  - gr6j_cemaneige (30 benchmark stations)
+  - gr6j_assimilated (30 benchmark stations)
 
 Usage:
   .venv/bin/python -u -m benchmark.multi_basin.run_live_forecasts
@@ -43,6 +41,7 @@ BENCHMARK_DIR = Path(__file__).resolve().parent
 ARTIFACTS_DIR = BENCHMARK_DIR / "artifacts"
 RESULTS_DIR = BENCHMARK_DIR / "results"
 STATIONS_PATH = BENCHMARK_DIR / "stations_30.json"
+STATIONS_ALL_PATH = BENCHMARK_DIR / "stations_all.json"
 DEFAULT_OUTPUT_PATH = RESULTS_DIR / "live_forecasts_latest.json"
 
 HUBEAU_URL = "https://hubeau.eaufrance.fr/api/v2/hydrometrie/obs_elab"
@@ -60,20 +59,26 @@ HISTORY_WEATHER_DAYS = 380
 HISTORY_FLOW_DAYS = 210
 DISPLAY_HISTORY_DAYS = 30
 MAX_OBS_LAG_DAYS = 10
+OPENMETEO_BATCH_SIZE = 35
+OPENMETEO_BATCH_DELAY_S = 0.35
 
 
 def _get_json_with_retry(
     url: str,
     params: dict[str, Any] | None = None,
     *,
-    timeout: int = 30,
+    timeout: int = 45,
     retries: int = 3,
-    backoff: float = 1.5,
-) -> dict[str, Any]:
+    backoff: float = 2.0,
+) -> Any:
     last_exc: Exception | None = None
     for attempt in range(1, retries + 1):
         try:
             resp = requests.get(url, params=params, timeout=timeout)
+            if resp.status_code == 429:
+                if attempt < retries:
+                    time.sleep(backoff * attempt * 2.0)
+                    continue
             resp.raise_for_status()
             return resp.json()
         except Exception as exc:
@@ -133,6 +138,13 @@ def _parse_openmeteo_daily(payload: dict[str, Any]) -> pd.DataFrame:
     )
 
 
+def _merge_arch_and_fcst(arch_df: pd.DataFrame, fcst_df: pd.DataFrame) -> pd.DataFrame:
+    if arch_df.empty and fcst_df.empty:
+        return pd.DataFrame(columns=["precip_mm", "temp_c"])
+    combined = pd.concat([arch_df, fcst_df]).sort_index()
+    return combined[~combined.index.duplicated(keep="last")]
+
+
 def fetch_openmeteo_weather(
     lat: float,
     lon: float,
@@ -141,7 +153,7 @@ def fetch_openmeteo_weather(
     history_days: int = HISTORY_WEATHER_DAYS,
     forecast_days: int = 16,
 ) -> pd.DataFrame:
-    """Fetch combined OpenMeteo Archive (history) + Forecast (recent past + next 14+ days)."""
+    """Fetch combined OpenMeteo Archive (history) + Forecast (recent past + next 14+ days) for one point."""
     archive_start = issued_at - timedelta(days=history_days)
     archive_end = issued_at - timedelta(days=6)
     arch_payload = _get_json_with_retry(
@@ -155,8 +167,6 @@ def fetch_openmeteo_weather(
             "timezone": "UTC",
         },
     )
-    arch_df = _parse_openmeteo_daily(arch_payload)
-
     fcst_payload = _get_json_with_retry(
         OPENMETEO_FORECAST_URL,
         {
@@ -168,14 +178,173 @@ def fetch_openmeteo_weather(
             "timezone": "UTC",
         },
     )
-    fcst_df = _parse_openmeteo_daily(fcst_payload)
+    return _merge_arch_and_fcst(
+        _parse_openmeteo_daily(arch_payload),
+        _parse_openmeteo_daily(fcst_payload),
+    )
 
-    if arch_df.empty and fcst_df.empty:
-        return pd.DataFrame(columns=["precip_mm", "temp_c"])
-    combined = pd.concat([arch_df, fcst_df]).sort_index()
-    # Keep Forecast values where dates overlap (most recent analysis + operational NWP).
-    combined = combined[~combined.index.duplicated(keep="last")]
-    return combined
+
+def _normalize_batch_payload(payload: Any, expected_len: int) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return payload[:expected_len]
+    if isinstance(payload, dict) and expected_len == 1:
+        return [payload]
+    if isinstance(payload, dict) and "daily" in payload:
+        return [payload]
+    return []
+
+
+def fetch_openmeteo_weather_batch(
+    stations_batch: list[dict[str, Any]],
+    issued_at: date,
+    *,
+    history_days: int = HISTORY_WEATHER_DAYS,
+    forecast_days: int = 16,
+) -> dict[str, pd.DataFrame]:
+    """Fetch combined OpenMeteo Archive + Forecast for a batch of stations in 2 HTTP calls."""
+    if not stations_batch:
+        return {}
+    lats = ",".join(f"{float(s['lat']):.4f}" for s in stations_batch)
+    lons = ",".join(f"{float(s['lon']):.4f}" for s in stations_batch)
+    archive_start = issued_at - timedelta(days=history_days)
+    archive_end = issued_at - timedelta(days=6)
+
+    arch_items: list[dict[str, Any]] = []
+    fcst_items: list[dict[str, Any]] = []
+    try:
+        arch_raw = _get_json_with_retry(
+            OPENMETEO_ARCHIVE_URL,
+            {
+                "latitude": lats,
+                "longitude": lons,
+                "start_date": archive_start.isoformat(),
+                "end_date": archive_end.isoformat(),
+                "daily": "precipitation_sum,temperature_2m_mean",
+                "timezone": "UTC",
+            },
+            timeout=60,
+        )
+        arch_items = _normalize_batch_payload(arch_raw, len(stations_batch))
+    except Exception as exc:
+        print(f"  OpenMeteo archive batch error ({len(stations_batch)} st): {exc}", flush=True)
+
+    try:
+        fcst_raw = _get_json_with_retry(
+            OPENMETEO_FORECAST_URL,
+            {
+                "latitude": lats,
+                "longitude": lons,
+                "daily": "precipitation_sum,temperature_2m_mean",
+                "past_days": 10,
+                "forecast_days": forecast_days,
+                "timezone": "UTC",
+            },
+            timeout=60,
+        )
+        fcst_items = _normalize_batch_payload(fcst_raw, len(stations_batch))
+    except Exception as exc:
+        print(f"  OpenMeteo forecast batch error ({len(stations_batch)} st): {exc}", flush=True)
+
+    out: dict[str, pd.DataFrame] = {}
+    for i, st_meta in enumerate(stations_batch):
+        sid = str(st_meta["station_id"])
+        arch_df = _parse_openmeteo_daily(arch_items[i]) if i < len(arch_items) else pd.DataFrame(columns=["precip_mm", "temp_c"])
+        fcst_df = _parse_openmeteo_daily(fcst_items[i]) if i < len(fcst_items) else pd.DataFrame(columns=["precip_mm", "temp_c"])
+        out[sid] = _merge_arch_and_fcst(arch_df, fcst_df)
+    return out
+
+
+def _fetch_forecast_batches(
+    stations: list[dict[str, Any]],
+    *,
+    batch_size: int = OPENMETEO_BATCH_SIZE,
+    forecast_days: int = 16,
+) -> dict[str, pd.DataFrame]:
+    out: dict[str, pd.DataFrame] = {}
+    n_batches = (len(stations) + batch_size - 1) // batch_size
+    for b_idx in range(0, len(stations), batch_size):
+        chunk = stations[b_idx : b_idx + batch_size]
+        lats = ",".join(f"{float(s['lat']):.4f}" for s in chunk)
+        lons = ",".join(f"{float(s['lon']):.4f}" for s in chunk)
+        try:
+            raw = _get_json_with_retry(
+                OPENMETEO_FORECAST_URL,
+                {
+                    "latitude": lats,
+                    "longitude": lons,
+                    "daily": "precipitation_sum,temperature_2m_mean",
+                    "past_days": 10,
+                    "forecast_days": forecast_days,
+                    "timezone": "UTC",
+                },
+                timeout=60,
+            )
+            items = _normalize_batch_payload(raw, len(chunk))
+        except Exception as exc:
+            print(f"  OpenMeteo forecast batch error ({len(chunk)} st): {exc}", flush=True)
+            items = []
+        for i, st_meta in enumerate(chunk):
+            sid = str(st_meta["station_id"])
+            out[sid] = (
+                _parse_openmeteo_daily(items[i])
+                if i < len(items)
+                else pd.DataFrame(columns=["precip_mm", "temp_c"])
+            )
+        if b_idx + batch_size < len(stations):
+            time.sleep(OPENMETEO_BATCH_DELAY_S)
+        cur = (b_idx // batch_size) + 1
+        if cur % 5 == 0 or cur == n_batches:
+            print(f"  OpenMeteo forecast batch {cur}/{n_batches} done.", flush=True)
+    return out
+
+
+def _fetch_archive_points(
+    points: list[tuple[float, float]],
+    issued_at: date,
+    *,
+    history_days: int = HISTORY_WEATHER_DAYS,
+    batch_size: int = 15,
+    delay_s: float = 2.0,
+) -> dict[tuple[float, float], pd.DataFrame]:
+    archive_start = issued_at - timedelta(days=history_days)
+    archive_end = issued_at - timedelta(days=6)
+    out: dict[tuple[float, float], pd.DataFrame] = {}
+    n_batches = (len(points) + batch_size - 1) // batch_size
+    for b_idx in range(0, len(points), batch_size):
+        chunk = points[b_idx : b_idx + batch_size]
+        lats = ",".join(f"{lat:.4f}" for lat, _ in chunk)
+        lons = ",".join(f"{lon:.4f}" for _, lon in chunk)
+        try:
+            raw = _get_json_with_retry(
+                OPENMETEO_ARCHIVE_URL,
+                {
+                    "latitude": lats,
+                    "longitude": lons,
+                    "start_date": archive_start.isoformat(),
+                    "end_date": archive_end.isoformat(),
+                    "daily": "precipitation_sum,temperature_2m_mean",
+                    "timezone": "UTC",
+                },
+                timeout=60,
+                retries=4,
+                backoff=3.0,
+            )
+            items = _normalize_batch_payload(raw, len(chunk))
+        except Exception as exc:
+            print(f"  OpenMeteo archive batch error ({len(chunk)} pts): {exc}", flush=True)
+            items = []
+        for i, pt in enumerate(chunk):
+            out[pt] = (
+                _parse_openmeteo_daily(items[i])
+                if i < len(items)
+                else pd.DataFrame(columns=["precip_mm", "temp_c"])
+            )
+        if b_idx + batch_size < len(points):
+            time.sleep(delay_s)
+        cur = (b_idx // batch_size) + 1
+        if cur % 3 == 0 or cur == n_batches:
+            print(f"  OpenMeteo archive batch {cur}/{n_batches} done.", flush=True)
+    return out
 
 
 def build_station_live_frame(
@@ -194,8 +363,16 @@ def build_station_live_frame(
 
     df = pd.DataFrame(index=full_idx)
     df["flow_m3s"] = flow_ser.reindex(full_idx).to_numpy(dtype=np.float64)
-    p = weather_df["precip_mm"].reindex(full_idx) if not weather_df.empty else pd.Series(np.nan, index=full_idx)
-    t = weather_df["temp_c"].reindex(full_idx) if not weather_df.empty else pd.Series(np.nan, index=full_idx)
+    p = (
+        pd.to_numeric(weather_df["precip_mm"].reindex(full_idx), errors="coerce").astype(np.float64)
+        if not weather_df.empty
+        else pd.Series(np.nan, index=full_idx, dtype=np.float64)
+    )
+    t = (
+        pd.to_numeric(weather_df["temp_c"].reindex(full_idx), errors="coerce").astype(np.float64)
+        if not weather_df.empty
+        else pd.Series(np.nan, index=full_idx, dtype=np.float64)
+    )
     p = p.interpolate(limit_direction="both").fillna(0.0)
     t = t.interpolate(limit_direction="both").fillna(10.0)
 
@@ -318,30 +495,19 @@ def _run_hybrid_live(
     return hybrid.predict(samples, horizon=horizon, device="cpu")
 
 
-def _fetch_station_data(
-    station: dict[str, Any],
-    issued_at: date,
-) -> tuple[str, pd.Series, pd.DataFrame, str | None]:
-    sid = station["station_id"]
-    err_parts: list[str] = []
+def _fetch_flow_safe(station_id: str, start_date: date) -> tuple[str, pd.Series, str | None]:
     try:
-        flow_ser = fetch_hubeau_flow(sid, issued_at - timedelta(days=HISTORY_FLOW_DAYS))
+        return station_id, fetch_hubeau_flow(station_id, start_date), None
     except Exception as exc:
-        flow_ser = pd.Series(dtype=np.float64)
-        err_parts.append(f"hubeau:{type(exc).__name__}")
-    try:
-        weather_df = fetch_openmeteo_weather(float(station["lat"]), float(station["lon"]), issued_at)
-    except Exception as exc:
-        weather_df = pd.DataFrame(columns=["precip_mm", "temp_c"])
-        err_parts.append(f"openmeteo:{type(exc).__name__}")
-    return sid, flow_ser, weather_df, "; ".join(err_parts) if err_parts else None
+        return station_id, pd.Series(dtype=np.float64), f"hubeau:{type(exc).__name__}"
 
 
 def run_live_pipeline(
     *,
     issued_at: date | None = None,
     output_path: Path = DEFAULT_OUTPUT_PATH,
-    max_workers: int = 6,
+    max_workers: int = 10,
+    batch_size: int = OPENMETEO_BATCH_SIZE,
 ) -> dict[str, Any]:
     t_start = time.perf_counter()
     # Avoid PyTorch oneDNN LSTM eval primitive failures on CPU (macOS ARM / Linux).
@@ -350,18 +516,72 @@ def run_live_pipeline(
     if issued_at is None:
         issued_at = datetime.now(timezone.utc).date()
 
-    stations = json.loads(STATIONS_PATH.read_text(encoding="utf-8"))
+    stations_30 = json.loads(STATIONS_PATH.read_text(encoding="utf-8"))
+    bench_ids = {s["station_id"] for s in stations_30}
+    bench30_map = {s["station_id"]: s for s in stations_30}
+    if STATIONS_ALL_PATH.is_file():
+        stations = json.loads(STATIONS_ALL_PATH.read_text(encoding="utf-8"))
+    else:
+        stations = stations_30
+
     gr6j_params = json.loads((ARTIFACTS_DIR / "gr6j_params_30.json").read_text(encoding="utf-8"))
     lstm = RegionalLSTMForecaster.load(ARTIFACTS_DIR / "regional_lstm_30.pt")
     hybrid = HybridResidualForecaster.load(ARTIFACTS_DIR / "hybrid_gr6j_30.pt")
 
-    print(f"Fetching Hub'Eau + OpenMeteo for {len(stations)} stations (issued_at={issued_at.isoformat()})...", flush=True)
-    fetched: dict[str, tuple[pd.Series, pd.DataFrame, str | None]] = {}
+    print(
+        f"Fetching Hub'Eau QmnJ for {len(stations)} stations (issued_at={issued_at.isoformat()})...",
+        flush=True,
+    )
+    flow_start = issued_at - timedelta(days=HISTORY_FLOW_DAYS)
+    flow_map: dict[str, pd.Series] = {}
+    flow_errs: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        for sid, flow_ser, weather_df, err in pool.map(
-            lambda s: _fetch_station_data(s, issued_at), stations
+        for sid, ser, err in pool.map(
+            lambda s: _fetch_flow_safe(str(s["station_id"]), flow_start), stations
         ):
-            fetched[sid] = (flow_ser, weather_df, err)
+            flow_map[sid] = ser
+            if err:
+                flow_errs[sid] = err
+    print(f"  Hub'Eau fetch done in {time.perf_counter() - t_start:.1f}s.", flush=True)
+
+    print(
+        f"Fetching exact OpenMeteo forecasts for {len(stations)} stations in batches of {batch_size}...",
+        flush=True,
+    )
+    fcst_map = _fetch_forecast_batches(stations, batch_size=batch_size, forecast_days=16)
+
+    # Exact archive points for the 30 benchmark stations; 0.75° grid (~85 cells) for the rest.
+    bench_pts: list[tuple[float, float]] = []
+    bench_pt_by_sid: dict[str, tuple[float, float]] = {}
+    grid_pt_by_sid: dict[str, tuple[float, float]] = {}
+    grid_pts_set: set[tuple[float, float]] = set()
+    for s in stations:
+        sid = str(s["station_id"])
+        lat, lon = float(s["lat"]), float(s["lon"])
+        if sid in bench_ids:
+            pt = (round(lat, 4), round(lon, 4))
+            bench_pt_by_sid[sid] = pt
+            bench_pts.append(pt)
+        else:
+            gpt = (round(round(lat / 0.75) * 0.75, 4), round(round(lon / 0.75) * 0.75, 4))
+            grid_pt_by_sid[sid] = gpt
+            grid_pts_set.add(gpt)
+
+    all_arch_pts = list(dict.fromkeys(bench_pts + sorted(grid_pts_set)))
+    print(
+        f"Fetching OpenMeteo 380d archive for {len(all_arch_pts)} points "
+        f"({len(bench_pts)} exact benchmark + {len(grid_pts_set)} 0.75 deg grid cells)...",
+        flush=True,
+    )
+    arch_pt_map = _fetch_archive_points(all_arch_pts, issued_at, batch_size=15, delay_s=2.0)
+
+    weather_map: dict[str, pd.DataFrame] = {}
+    for s in stations:
+        sid = str(s["station_id"])
+        pt = bench_pt_by_sid.get(sid) or grid_pt_by_sid[sid]
+        arch_df = arch_pt_map.get(pt, pd.DataFrame(columns=["precip_mm", "temp_c"]))
+        fcst_df = fcst_map.get(sid, pd.DataFrame(columns=["precip_mm", "temp_c"]))
+        weather_map[sid] = _merge_arch_and_fcst(arch_df, fcst_df)
 
     forecast_dates = [
         (issued_at + timedelta(days=h)).isoformat() for h in range(1, HORIZON_DAYS + 1)
@@ -369,14 +589,17 @@ def run_live_pipeline(
     fut_idx = pd.to_datetime(forecast_dates)
     hist_start = pd.Timestamp(issued_at - timedelta(days=DISPLAY_HISTORY_DAYS - 1))
     hist_idx = pd.date_range(hist_start, pd.Timestamp(issued_at), freq="D")
+    history_dates = [d.date().isoformat() for d in hist_idx]
 
     stations_out: dict[str, Any] = {}
     ok_flow = 0
     ok_weather = 0
     for meta in stations:
-        sid = meta["station_id"]
-        flow_ser, weather_df, fetch_err = fetched[sid]
-        if not weather_df.empty:
+        sid = str(meta["station_id"])
+        flow_ser = flow_map.get(sid, pd.Series(dtype=np.float64))
+        weather_df = weather_map.get(sid, pd.DataFrame(columns=["precip_mm", "temp_c"]))
+        has_weather = not weather_df.empty
+        if has_weather:
             ok_weather += 1
 
         df = build_station_live_frame(flow_ser, weather_df, issued_at)
@@ -384,69 +607,66 @@ def run_live_pipeline(
         if last_obs_date is not None and gap_days is not None and gap_days <= MAX_OBS_LAG_DAYS:
             ok_flow += 1
 
-        gr6j_open, gr6j_assim, sim_at_t0 = _run_gr6j_live(
-            df, meta, gr6j_params[sid], issued_at, HORIZON_DAYS,
-            last_obs_date, last_obs_flow, gap_days,
-        )
-        lstm_pred = lstm.predict(
-            df, meta, [issued_at], horizon=HORIZON_DAYS, weather_mode="nwp", device="cpu"
-        )
-        hybrid_pred = _run_hybrid_live(
-            hybrid, df, meta, gr6j_open, sim_at_t0, issued_at,
-            last_obs_flow, gap_days, HORIZON_DAYS,
-        )
+        forecasts_entry: dict[str, dict[str, list[float | None]]] = {}
+        if has_weather:
+            lstm_pred = lstm.predict(
+                df, meta, [issued_at], horizon=HORIZON_DAYS, weather_mode="nwp", device="cpu"
+            )
+            forecasts_entry["regional_lstm"] = {
+                k: _round_list(lstm_pred[k][0], 3) for k in ("p10", "p50", "p90")
+            }
+            if sid in bench_ids and sid in gr6j_params:
+                bmeta = bench30_map[sid]
+                gr6j_open, gr6j_assim, sim_at_t0 = _run_gr6j_live(
+                    df, bmeta, gr6j_params[sid], issued_at, HORIZON_DAYS,
+                    last_obs_date, last_obs_flow, gap_days,
+                )
+                hybrid_pred = _run_hybrid_live(
+                    hybrid, df, bmeta, gr6j_open, sim_at_t0, issued_at,
+                    last_obs_flow, gap_days, HORIZON_DAYS,
+                )
+                forecasts_entry["hybrid_gr6j_residual"] = {
+                    k: _round_list(hybrid_pred[k][0], 3) for k in ("p10", "p50", "p90")
+                }
+                forecasts_entry["gr6j_cemaneige"] = {
+                    "p10": _round_list(gr6j_open["p50"][0], 3),
+                    "p50": _round_list(gr6j_open["p50"][0], 3),
+                    "p90": _round_list(gr6j_open["p50"][0], 3),
+                }
+                forecasts_entry["gr6j_assimilated"] = {
+                    "p10": _round_list(gr6j_assim["p50"][0], 3),
+                    "p50": _round_list(gr6j_assim["p50"][0], 3),
+                    "p90": _round_list(gr6j_assim["p50"][0], 3),
+                }
 
         hist_flow = df["flow_m3s"].reindex(hist_idx).to_numpy(dtype=np.float64)
-        hist_precip = df["precip_obs"].reindex(hist_idx).to_numpy(dtype=np.float64)
         fut_precip = df["precip_nwp"].reindex(fut_idx).to_numpy(dtype=np.float64)
-        fut_temp = df["temp_nwp"].reindex(fut_idx).to_numpy(dtype=np.float64)
 
         stations_out[sid] = {
             "last_observed_date": last_obs_date.isoformat() if last_obs_date is not None else None,
             "last_observed_flow_m3s": round(float(last_obs_flow), 3) if last_obs_flow is not None else None,
             "flow_gap_days": gap_days,
-            "fetch_warning": fetch_err,
             "history": {
-                "dates": [d.date().isoformat() for d in hist_idx],
                 "flow_m3s": _round_list(hist_flow, 3),
-                "precip_mm": _round_list(hist_precip, 1),
             },
-            "forecast_dates": forecast_dates,
             "forecast_precip_mm": _round_list(fut_precip, 1),
-            "forecast_temp_c": [
-                round(float(v), 1) if math.isfinite(v) else None for v in fut_temp
-            ],
-            "forecasts": {
-                "regional_lstm": {
-                    k: _round_list(lstm_pred[k][0], 3) for k in ("p10", "p50", "p90")
-                },
-                "hybrid_gr6j_residual": {
-                    k: _round_list(hybrid_pred[k][0], 3) for k in ("p10", "p50", "p90")
-                },
-                "gr6j_cemaneige": {
-                    "p10": _round_list(gr6j_open["p50"][0], 3),
-                    "p50": _round_list(gr6j_open["p50"][0], 3),
-                    "p90": _round_list(gr6j_open["p50"][0], 3),
-                },
-                "gr6j_assimilated": {
-                    "p10": _round_list(gr6j_assim["p50"][0], 3),
-                    "p50": _round_list(gr6j_assim["p50"][0], 3),
-                    "p90": _round_list(gr6j_assim["p50"][0], 3),
-                },
-            },
+            "forecasts": forecasts_entry,
         }
 
     payload = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "issued_at": issued_at.isoformat(),
         "horizon_days": HORIZON_DAYS,
+        "history_dates": history_dates,
+        "forecast_dates": forecast_dates,
         "models": list(LIVE_MODELS),
         "sources": {
             "flow": "Hub'Eau Hydrometrie API v2 (QmnJ daily mean flow)",
-            "weather": "OpenMeteo Archive + Forecast API (daily precipitation & mean temperature)",
+            "weather": "OpenMeteo Archive + Forecast API (batched daily precipitation & mean temperature)",
         },
         "coverage": {
             "stations_total": len(stations),
+            "stations_benchmark_30": len(bench_ids),
             "stations_with_recent_flow": ok_flow,
             "stations_with_weather": ok_weather,
         },
@@ -457,8 +677,8 @@ def run_live_pipeline(
     output_path.write_text(json.dumps(payload, separators=(",", ":")) + "\n", encoding="utf-8")
     print(
         f"Wrote {output_path} ({output_path.stat().st_size / 1024:.1f} KB) | "
-        f"recent_flow={ok_flow}/{len(stations)}, weather={ok_weather}/{len(stations)} "
-        f"in {payload['runtime_seconds']:.1f}s.",
+        f"stations={len(stations)}, recent_flow={ok_flow}/{len(stations)}, "
+        f"weather={ok_weather}/{len(stations)} in {payload['runtime_seconds']:.1f}s.",
         flush=True,
     )
     return payload

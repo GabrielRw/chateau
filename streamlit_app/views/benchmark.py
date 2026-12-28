@@ -424,7 +424,10 @@ def build_benchmark_map_deck(
                 "anchorX": 32,
                 "anchorY": 32,
             }
-            icon_size = 19 if sid == selected_id else 13
+            if len(stations) > 50:
+                icon_size = 16 if sid == selected_id else 10.5
+            else:
+                icon_size = 19 if sid == selected_id else 13
             flow_txt = f"{flow_val:.2f} m³/s" if flow_val is not None else "No data"
             band_txt = (
                 f" (p10 {p10_val:.2f} to p90 {p90_val:.2f})"
@@ -444,7 +447,8 @@ def build_benchmark_map_deck(
             q25_txt = f"{float(s['q25_train']):.2f}" if s.get("q25_train") is not None else "n/a"
             q05_txt = f"{float(s['q05_train']):.2f}" if s.get("q05_train") is not None else "n/a"
             dot_color = DROUGHT_RGB.get(level, DROUGHT_RGB["No data"])
-            tooltip_line1 = f"Status: {level} · {rlabel} ({sid})"
+            zs_tag = " · zero shot" if not s.get("is_benchmark_30", True) else ""
+            tooltip_line1 = f"Status: {level} · {rlabel} ({sid}){zs_tag}"
             tooltip_line2 = f"Risk split: {' · '.join(prob_items)}" if prob_items else ""
             tooltip_line3 = f"Forecast: {flow_txt}{band_txt}"
             tooltip_line4 = f"{obs_line} · Q25={q25_txt}, Q05={q05_txt}"
@@ -504,8 +508,8 @@ def build_benchmark_map_deck(
             get_icon="icon_data",
             get_size="icon_size",
             size_units="'pixels'",
-            size_min_pixels=11,
-            size_max_pixels=22,
+            size_min_pixels=9 if len(stations) > 50 else 11,
+            size_max_pixels=18 if len(stations) > 50 else 22,
             pickable=True,
         )
     else:
@@ -679,6 +683,25 @@ LIVE_FORECAST_MODELS: tuple[str, ...] = (
 
 
 @st.cache_data(show_spinner=False)
+def _load_all_stations_cached(mtime_ns: int, size: int) -> list[dict[str, Any]]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "stations_all.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_all_stations() -> list[dict[str, Any]]:
+    path = BENCHMARK_DIR / "stations_all.json"
+    if path.is_file():
+        st_info = path.stat()
+        try:
+            return _load_all_stations_cached(st_info.st_mtime_ns, st_info.st_size)
+        except (OSError, ValueError):
+            pass
+    _, _, bench30 = load_benchmark_data()
+    return bench30
+
+
+@st.cache_data(show_spinner=False)
 def _load_live_forecasts_cached(mtime_ns: int, size: int) -> dict[str, Any]:
     del mtime_ns, size
     path = BENCHMARK_DIR / "results" / "live_forecasts_latest.json"
@@ -703,11 +726,12 @@ def _build_live_drought_snapshot(
 ) -> tuple[dict[str, dict[str, Any]], str | None]:
     """Extract per station live forecast flow and latest observed metadata for one lead day."""
     idx = max(0, int(lead_day) - 1)
+    shared_fcst_dates = live_payload.get("forecast_dates") or []
     stations_map = live_payload.get("stations") or {}
     snap: dict[str, dict[str, Any]] = {}
     target_date: str | None = None
     for sid, entry in stations_map.items():
-        fcst_dates = entry.get("forecast_dates") or []
+        fcst_dates = entry.get("forecast_dates") or shared_fcst_dates
         if idx >= len(fcst_dates):
             continue
         td = str(fcst_dates[idx])
@@ -744,20 +768,38 @@ def _render_live_station_hydrograph(
         return
 
     issued_at = str(live_payload.get("issued_at", ""))
+    forecasts_map = entry.get("forecasts") or {}
+    has_gr6j = any(k in forecasts_map for k in ("hybrid_gr6j_residual", "gr6j_cemaneige", "gr6j_assimilated"))
     st.subheader("Live 14 day hydrograph (Hub'Eau + OpenMeteo)", anchor=False)
-    st.caption(
-        f"Issued on {issued_at}. Past 30 days from Hub'Eau Hydrometrie (daily QmnJ), "
-        "next 14 days forced with today's OpenMeteo forecast. "
-        "Daily CPU workflow runs Regional LSTM, Hybrid GR6J, GR6J CemaNeige, and GR6J assim."
-    )
+    if has_gr6j:
+        st.caption(
+            f"Issued on {issued_at}. Past 30 days from Hub'Eau Hydrometrie (daily QmnJ), "
+            "next 14 days forced with today's OpenMeteo forecast. "
+            "Benchmark station with all 4 daily CPU models."
+        )
+    else:
+        st.caption(
+            f"Issued on {issued_at}. Past 30 days from Hub'Eau Hydrometrie (daily QmnJ), "
+            "next 14 days forced with today's OpenMeteo forecast. "
+            "Spatial zero shot forecast via Regional LSTM (outside the 30 training basins)."
+        )
 
-    c1, c2, c3, c4, c5, c6, c_scale = st.columns([1.0, 1.15, 1.05, 1.15, 1.0, 1.15, 1.0])
-    show_obs = c1.checkbox("Observed", value=True, key="live_show_observed")
-    show_lstm = c2.checkbox("Regional LSTM", value=True, key="live_show_regional_lstm")
-    show_hybrid = c3.checkbox("Hybrid GR6J", value=False, key="live_show_hybrid_gr6j_residual")
-    show_gr6j = c4.checkbox("GR6J CemaNeige", value=True, key="live_show_gr6j_cemaneige")
-    show_gr6j_assim = c5.checkbox("GR6J assim.", value=False, key="live_show_gr6j_assimilated")
-    show_band = c6.checkbox("p10 to p90 band", value=True, key="live_show_band")
+    if has_gr6j:
+        c1, c2, c3, c4, c5, c6, c_scale = st.columns([1.0, 1.15, 1.05, 1.15, 1.0, 1.15, 1.0])
+        show_obs = c1.checkbox("Observed", value=True, key="live_show_observed")
+        show_lstm = c2.checkbox("Regional LSTM", value=True, key="live_show_regional_lstm")
+        show_hybrid = c3.checkbox("Hybrid GR6J", value=False, key="live_show_hybrid_gr6j_residual")
+        show_gr6j = c4.checkbox("GR6J CemaNeige", value=True, key="live_show_gr6j_cemaneige")
+        show_gr6j_assim = c5.checkbox("GR6J assim.", value=False, key="live_show_gr6j_assimilated")
+        show_band = c6.checkbox("p10 to p90 band", value=True, key="live_show_band")
+    else:
+        c1, c2, c6, c_scale = st.columns([1.0, 1.2, 1.2, 1.0])
+        show_obs = c1.checkbox("Observed", value=True, key="live_show_observed")
+        show_lstm = c2.checkbox("Regional LSTM", value=True, key="live_show_regional_lstm")
+        show_hybrid = False
+        show_gr6j = False
+        show_gr6j_assim = False
+        show_band = c6.checkbox("p10 to p90 band", value=True, key="live_show_band")
     y_scale_label = (
         c_scale.segmented_control(
             "Y scale",
@@ -792,7 +834,7 @@ def _render_live_station_hydrograph(
         ("gr6j_cemaneige", show_gr6j),
         ("gr6j_assimilated", show_gr6j_assim),
     ):
-        if flag:
+        if flag and key in forecasts_map:
             selected_models.append(key)
 
     if not show_obs and not selected_models:
@@ -803,12 +845,11 @@ def _render_live_station_hydrograph(
         return max(float(v), 1e-3) if use_log else float(v)
 
     hist = entry.get("history") or {}
-    hist_dates = hist.get("dates") or []
+    hist_dates = hist.get("dates") or live_payload.get("history_dates") or []
     hist_flows = hist.get("flow_m3s") or []
     hist_precip = hist.get("precip_mm") or []
-    fcst_dates = entry.get("forecast_dates") or []
+    fcst_dates = entry.get("forecast_dates") or live_payload.get("forecast_dates") or []
     fcst_precip = entry.get("forecast_precip_mm") or []
-    forecasts_map = entry.get("forecasts") or {}
 
     band_models = (
         [m for m in selected_models if m in ("regional_lstm", "hybrid_gr6j_residual")]
@@ -1989,8 +2030,8 @@ def RenderBenchmark() -> None:
     with explorer_tab:
         piv_kge = mode_df.pivot(index="station_id", columns="model", values="kge")
         piv_low_kge = mode_df.pivot(index="station_id", columns="model", values="low_kge")
-        station_ids = [s["station_id"] for s in stations]
-        valid_ids = set(station_ids)
+        all_stations = load_all_stations()
+        bench_station_ids = {s["station_id"] for s in stations}
         hydro_df = load_backtest_hydrographs()
         live_payload = load_live_forecasts()
 
@@ -2090,6 +2131,11 @@ def RenderBenchmark() -> None:
                             value=1,
                             key="live_map_lead",
                         )
+                        if chosen_map_model != "regional_lstm" and len(all_stations) > len(stations):
+                            st.caption(
+                                "GR6J models are calibrated on the 30 benchmark stations. "
+                                f"Select Regional LSTM to view all {len(all_stations)} CAMELS-FR stations live."
+                            )
                         drought_snapshot, target_date_txt = _build_live_drought_snapshot(
                             live_payload, chosen_lead_map, chosen_map_model
                         )
@@ -2135,6 +2181,14 @@ def RenderBenchmark() -> None:
                     label_visibility="collapsed",
                 )
 
+        if use_live_source and color_mode == "drought" and chosen_map_model == "regional_lstm":
+            map_stations = all_stations
+        else:
+            map_stations = stations
+        map_stations_by_id = {s["station_id"]: s for s in map_stations}
+        station_ids = [s["station_id"] for s in map_stations]
+        valid_ids = set(station_ids)
+
         current_selected = st.session_state.get("benchmark_station_select", station_ids[0])
         if current_selected not in valid_ids:
             current_selected = station_ids[0]
@@ -2145,14 +2199,18 @@ def RenderBenchmark() -> None:
                     "Observed (actual)" if chosen_map_model == OBSERVED_KEY else MODEL_LABELS[chosen_map_model]
                 )
                 banner_prefix = "Prévision en direct" if use_live_source else "Prévision"
+                count_badge = f"{len(map_stations)} stations"
                 st.markdown(
                     "<div style='background:#0f172a;color:#f8fafc;padding:8px 14px;border-radius:8px;"
                     "margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;"
                     "flex-wrap:wrap;gap:8px;font-size:14px;'>"
                     f"<span><b>{banner_prefix} · Instant prévu : {target_date_txt}</b> "
                     f"(émis le {chosen_issue}, +{chosen_lead_map} j)</span>"
+                    f"<span style='display:flex;gap:6px;align-items:center;'>"
+                    f"<span style='background:#0369a1;padding:2px 9px;border-radius:999px;font-size:12px;'>"
+                    f"{count_badge}</span>"
                     f"<span style='background:#1e293b;padding:2px 9px;border-radius:999px;font-size:12px;'>"
-                    f"{model_txt}</span></div>",
+                    f"{model_txt}</span></span></div>",
                     unsafe_allow_html=True,
                 )
             elif color_mode == "gain":
@@ -2163,7 +2221,7 @@ def RenderBenchmark() -> None:
                 st.markdown("**30 stratified CAMELS-FR stations by hydrological regime**")
 
             deck = build_benchmark_map_deck(
-                stations,
+                map_stations,
                 piv_kge,
                 selected_id=current_selected,
                 map_style_name=map_style_name,
@@ -2262,13 +2320,13 @@ def RenderBenchmark() -> None:
             "Select a station to inspect",
             options=station_ids,
             format_func=lambda sid: (
-                f"{stations_by_id[sid]['name']} "
-                f"({REGIME_LABELS.get(stations_by_id[sid]['regime'], stations_by_id[sid]['regime'])}"
+                f"{map_stations_by_id[sid]['name']} "
+                f"({REGIME_LABELS.get(map_stations_by_id[sid]['regime'], map_stations_by_id[sid]['regime'])}"
                 f" · {sid})"
             ),
             key="benchmark_station_select",
         )
-        meta = stations_by_id[selected_id]
+        meta = map_stations_by_id[selected_id]
         a1, a2, a3, a4, a5 = st.columns(5)
         a1.metric("Area (km²)", f"{meta['area_km2']:.0f}", border=True)
         a2.metric("Elev. (m)", f"{meta['elev_median_m']:.0f}", border=True)
@@ -2301,78 +2359,85 @@ def RenderBenchmark() -> None:
                 height=0,
             )
 
-        st.subheader("Station metrics and KGE comparison", anchor=False)
-        station_selected = _render_model_tickboxes("station_show")
-        if not station_selected:
-            st.info("Tick at least one model above to display the station comparison.")
+        if selected_id not in bench_station_ids:
+            st.info(
+                "This station is forecasted live via spatial zero shot Regional LSTM "
+                "using CAMELS-FR catchment attributes and live Hub'Eau flow. "
+                "It was not part of the 30 basin 2022 to 2025 offline benchmark."
+            )
         else:
-            st_df = mode_df[(mode_df["station_id"] == selected_id) & (mode_df["model"].isin(station_selected))].copy()
-            st_df["order"] = st_df["model"].map({m: i for i, m in enumerate(station_selected)})
-            st_df = st_df.sort_values("order")
+            st.subheader("Station metrics and KGE comparison", anchor=False)
+            station_selected = _render_model_tickboxes("station_show")
+            if not station_selected:
+                st.info("Tick at least one model above to display the station comparison.")
+            else:
+                st_df = mode_df[(mode_df["station_id"] == selected_id) & (mode_df["model"].isin(station_selected))].copy()
+                st_df["order"] = st_df["model"].map({m: i for i, m in enumerate(station_selected)})
+                st_df = st_df.sort_values("order")
 
-            st_table = pd.DataFrame(
-                {
-                    "Model": [MODEL_LABELS[m] for m in st_df["model"]],
-                    "KGE": st_df["kge"].values,
-                    "NSE": st_df["nse"].values,
-                    "log NSE": st_df["log_nse"].values,
-                    "MAE": st_df["mae"].values,
-                    "CRPS": st_df["crps"].values,
-                    "Cov 80%": st_df["coverage_80"].values,
-                    "Peak (d)": st_df["peak_timing_mae_days"].values,
-                    "Low KGE": st_df["low_kge"].values,
-                    "High KGE": st_df["high_kge"].values,
-                }
-            )
-            st.dataframe(
-                st_table,
-                hide_index=True,
-                width="stretch",
-                column_config={
-                    "KGE": st.column_config.NumberColumn(format="%.3f"),
-                    "NSE": st.column_config.NumberColumn(format="%.3f"),
-                    "log NSE": st.column_config.NumberColumn(format="%.3f"),
-                    "MAE": st.column_config.NumberColumn(format="%.3f"),
-                    "CRPS": st.column_config.NumberColumn(format="%.3f"),
-                    "Cov 80%": st.column_config.NumberColumn(format="%.2f"),
-                    "Peak (d)": st.column_config.NumberColumn(format="%.2f"),
-                    "Low KGE": st.column_config.NumberColumn(format="%.3f"),
-                    "High KGE": st.column_config.NumberColumn(format="%.3f"),
-                },
-            )
+                st_table = pd.DataFrame(
+                    {
+                        "Model": [MODEL_LABELS[m] for m in st_df["model"]],
+                        "KGE": st_df["kge"].values,
+                        "NSE": st_df["nse"].values,
+                        "log NSE": st_df["log_nse"].values,
+                        "MAE": st_df["mae"].values,
+                        "CRPS": st_df["crps"].values,
+                        "Cov 80%": st_df["coverage_80"].values,
+                        "Peak (d)": st_df["peak_timing_mae_days"].values,
+                        "Low KGE": st_df["low_kge"].values,
+                        "High KGE": st_df["high_kge"].values,
+                    }
+                )
+                st.dataframe(
+                    st_table,
+                    hide_index=True,
+                    width="stretch",
+                    column_config={
+                        "KGE": st.column_config.NumberColumn(format="%.3f"),
+                        "NSE": st.column_config.NumberColumn(format="%.3f"),
+                        "log NSE": st.column_config.NumberColumn(format="%.3f"),
+                        "MAE": st.column_config.NumberColumn(format="%.3f"),
+                        "CRPS": st.column_config.NumberColumn(format="%.3f"),
+                        "Cov 80%": st.column_config.NumberColumn(format="%.2f"),
+                        "Peak (d)": st.column_config.NumberColumn(format="%.2f"),
+                        "Low KGE": st.column_config.NumberColumn(format="%.3f"),
+                        "High KGE": st.column_config.NumberColumn(format="%.3f"),
+                    },
+                )
 
-            model_domain = [MODEL_LABELS[m] for m in station_selected]
-            st_chart = (
-                alt.Chart(
-                    alt.Data(
-                        values=[
-                            {"Model": MODEL_LABELS[row["model"]], "KGE": float(row["kge"])}
-                            for _, row in st_df.iterrows()
-                        ]
+                model_domain = [MODEL_LABELS[m] for m in station_selected]
+                st_chart = (
+                    alt.Chart(
+                        alt.Data(
+                            values=[
+                                {"Model": MODEL_LABELS[row["model"]], "KGE": float(row["kge"])}
+                                for _, row in st_df.iterrows()
+                            ]
+                        )
                     )
-                )
-                .mark_bar(cornerRadiusEnd=3)
-                .encode(
-                    y=alt.Y(
-                        "Model:N",
-                        sort=model_domain,
-                        title=None,
-                        axis=alt.Axis(labelLimit=180),
-                    ),
-                    x=alt.X("KGE:Q", title=f"KGE at {selected_id} ({weather_label})"),
-                    color=alt.Color(
-                        "Model:N",
-                        scale=alt.Scale(
-                            domain=model_domain,
-                            range=[MODEL_COLORS[label] for label in model_domain],
+                    .mark_bar(cornerRadiusEnd=3)
+                    .encode(
+                        y=alt.Y(
+                            "Model:N",
+                            sort=model_domain,
+                            title=None,
+                            axis=alt.Axis(labelLimit=180),
                         ),
-                        legend=None,
-                    ),
-                    tooltip=[
-                        alt.Tooltip("Model:N"),
-                        alt.Tooltip("KGE:Q", format=".3f"),
-                    ],
+                        x=alt.X("KGE:Q", title=f"KGE at {selected_id} ({weather_label})"),
+                        color=alt.Color(
+                            "Model:N",
+                            scale=alt.Scale(
+                                domain=model_domain,
+                                range=[MODEL_COLORS[label] for label in model_domain],
+                            ),
+                            legend=None,
+                        ),
+                        tooltip=[
+                            alt.Tooltip("Model:N"),
+                            alt.Tooltip("KGE:Q", format=".3f"),
+                        ],
+                    )
+                    .properties(height=max(120, 30 * len(station_selected)))
                 )
-                .properties(height=max(120, 30 * len(station_selected)))
-            )
-            st.altair_chart(st_chart, width="stretch")
+                st.altair_chart(st_chart, width="stretch")

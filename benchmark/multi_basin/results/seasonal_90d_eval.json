@@ -1,0 +1,72 @@
+{
+  "n_stations": 30,
+  "n_issue_dates": 12,
+  "esp_years": [
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+  ],
+  "checkpoint": "regional_lstm_200.pt",
+  "runtime_seconds": 8.68,
+  "overall": {
+    "esp_kge_median": 0.5266,
+    "clim_kge_median": 0.3108,
+    "esp_mae_median": 0.7753,
+    "clim_mae_median": 1.3288,
+    "esp_crps_median": 0.5932,
+    "clim_crps_median": 0.9094,
+    "crpss_vs_clim": 0.3477,
+    "esp_coverage_80_median": 0.4898,
+    "esp_bias_ratio_median": 0.8474
+  },
+  "by_lead_bucket": {
+    "1 to 14d": {
+      "esp_kge": 0.8589,
+      "clim_kge": 0.3279,
+      "esp_mae": 0.6044,
+      "clim_mae": 1.5528,
+      "esp_crps": 0.3765,
+      "clim_crps": 1.1924,
+      "crpss": 0.6843,
+      "esp_coverage_80": 0.7976
+    },
+    "15 to 30d": {
+      "esp_kge": 0.6293,
+      "clim_kge": 0.4341,
+      "esp_mae": 0.6093,
+      "clim_mae": 1.1836,
+      "esp_crps": 0.4927,
+      "clim_crps": 0.8027,
+      "crpss": 0.3862,
+      "esp_coverage_80": 0.3516
+    },
+    "31 to 60d": {
+      "esp_kge": 0.3357,
+      "clim_kge": 0.2146,
+      "esp_mae": 0.7565,
+      "clim_mae": 1.0215,
+      "esp_crps": 0.5828,
+      "clim_crps": 0.7158,
+      "crpss": 0.1858,
+      "esp_coverage_80": 0.43
+    },
+    "61 to 90d": {
+      "esp_kge": 0.4321,
+      "clim_kge": 0.333,
+      "esp_mae": 0.7481,
+      "clim_mae": 1.0935,
+      "esp_crps": 0.6235,
+      "clim_crps": 0.8364,
+      "crpss": 0.2545,
+      "esp_coverage_80": 0.5126
+    }
+  }
+}

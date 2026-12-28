@@ -47,7 +47,7 @@ def test_demo_mode_shows_benchmark_only_without_sidebar():
         assert not any(ctrl.key == "source" for ctrl in app.segmented_control)
         assert not list(app.toggle)
         assert not list(app.sidebar.segmented_control)
-        assert any("France 14 day River Flow & Drought Forecast" in t.value for t in app.title)
+        assert any("France 1 to 90 day River Flow & Drought Forecast" in t.value for t in app.title)
         assert [tab.label for tab in app.tabs] == ["Forecast Map & Stations", "Overview & Regimes"]
         assert any("Benchmark protocol and model inputs" in m.value for m in app.tabs[1].markdown)
         app.segmented_control(key="benchmark_lead_metric").set_value(
@@ -113,7 +113,7 @@ def test_demo_entrypoint_runs_without_env():
         assert not any(ctrl.key == "source" for ctrl in app.segmented_control)
         assert not list(app.toggle)
         assert not list(app.sidebar.segmented_control)
-        assert any("France 14 day River Flow & Drought Forecast" in t.value for t in app.title)
+        assert any("France 1 to 90 day River Flow & Drought Forecast" in t.value for t in app.title)
         ch_mock.assert_not_called()
         mistral_mock.assert_not_called()
 

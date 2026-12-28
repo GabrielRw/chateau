@@ -33,11 +33,14 @@ jobs:
       - name: Fetch Hub'Eau + OpenMeteo and generate 14-day live forecasts
         run: .venv/bin/python -u -m benchmark.multi_basin.run_live_forecasts
 
+      - name: Fetch UK EA + Germany PEGELONLINE and generate EU 90-day live forecasts
+        run: .venv/bin/python -u -m benchmark.multi_basin.run_live_eu_forecasts
+
       - name: Commit updated live forecast snapshots if changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add benchmark/multi_basin/results/live_forecasts_latest.json benchmark/multi_basin/results/live_forecasts_90d.json.gz benchmark/multi_basin/results/live_verification_ledger.json.gz benchmark/multi_basin/results/vigieau_zones_latest.geojson.gz
+          git add benchmark/multi_basin/results/live_forecasts_latest.json benchmark/multi_basin/results/live_forecasts_90d.json.gz benchmark/multi_basin/results/live_verification_ledger.json.gz benchmark/multi_basin/results/vigieau_zones_latest.geojson.gz benchmark/multi_basin/results/eu_flow_history.json.gz benchmark/multi_basin/results/live_forecasts_eu_latest.json.gz
           if git diff --cached --quiet; then
             echo "No forecast changes to commit."
           else

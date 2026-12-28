@@ -561,16 +561,21 @@ def build_benchmark_map_deck(
             tooltip_line3 = f"Forecast: {flow_txt}{band_txt}"
             tooltip_line4 = f"{obs_line} · Q25{q_lbl}={q25_txt}, Q05{q_lbl}={q05_txt}"
             if snap.get("is_live"):
-                vig_lvl = snap.get("vigieau_level")
-                if vig_lvl:
-                    zone_short = str(snap.get("vigieau_zone") or "")[:48]
-                    tooltip_line5 = (
-                        f"Official VigiEau: {vig_lvl} ({zone_short})"
-                        if zone_short
-                        else f"Official VigiEau: {vig_lvl}"
-                    )
+                if s.get("country") == "UK":
+                    tooltip_line5 = "Source: UK EA Hydrology (Regional LSTM EU)"
+                elif s.get("country") == "DE":
+                    tooltip_line5 = "Source: PEGELONLINE (Regional LSTM EU, rolling history)"
                 else:
-                    tooltip_line5 = "Official VigiEau: Aucun arrêté"
+                    vig_lvl = snap.get("vigieau_level")
+                    if vig_lvl:
+                        zone_short = str(snap.get("vigieau_zone") or "")[:48]
+                        tooltip_line5 = (
+                            f"Official VigiEau: {vig_lvl} ({zone_short})"
+                            if zone_short
+                            else f"Official VigiEau: {vig_lvl}"
+                        )
+                    else:
+                        tooltip_line5 = "Official VigiEau: Aucun arrêté"
         elif color_mode == "gain":
             delta = (ens_kge - gr6j_kge) if ens_kge is not None and gr6j_kge is not None else None
             dot_color = _gain_rgb(delta)
@@ -842,6 +847,43 @@ def load_all_stations() -> list[dict[str, Any]]:
             pass
     _, _, bench30 = load_benchmark_data()
     return bench30
+
+
+@st.cache_data(show_spinner=False)
+def _load_eu_stations_cached(mtime_ns: int, size: int) -> list[dict[str, Any]]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "stations_eu.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_eu_stations() -> list[dict[str, Any]]:
+    path = BENCHMARK_DIR / "stations_eu.json"
+    if not path.is_file():
+        return []
+    st_info = path.stat()
+    try:
+        return _load_eu_stations_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return []
+
+
+@st.cache_data(show_spinner=False)
+def _load_live_eu_forecasts_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "live_forecasts_eu_latest.json.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def load_live_eu_forecasts() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "live_forecasts_eu_latest.json.gz"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_live_eu_forecasts_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
 
 
 @st.cache_data(show_spinner=False)
@@ -3456,10 +3498,23 @@ def RenderBenchmark() -> None:
         piv_kge = mode_df.pivot(index="station_id", columns="model", values="kge")
         piv_low_kge = mode_df.pivot(index="station_id", columns="model", values="low_kge")
         all_stations = load_all_stations()
+        eu_stations = load_eu_stations()
         bench_station_ids = {s["station_id"] for s in stations}
         hydro_df = load_backtest_hydrographs()
-        live_payload = load_live_forecasts()
-        live_90d_payload = load_live_forecasts_90d()
+        live_payload_fr = load_live_forecasts()
+        live_90d_payload_fr = load_live_forecasts_90d()
+        live_eu_payload = load_live_eu_forecasts()
+        live_payload = live_payload_fr
+        live_90d_payload = live_90d_payload_fr
+        if live_payload_fr is not None and live_eu_payload is not None:
+            merged_st = dict(live_payload_fr.get("stations") or {})
+            merged_st.update(live_eu_payload.get("stations") or {})
+            live_payload = {**live_payload_fr, "stations": merged_st}
+        if live_90d_payload_fr is not None and live_eu_payload is not None:
+            merged_90 = dict(live_90d_payload_fr.get("stations") or {})
+            merged_90.update(live_eu_payload.get("stations_90d") or {})
+            live_90d_payload = {**live_90d_payload_fr, "stations": merged_90}
+        eu_station_ids = {s["station_id"] for s in eu_stations} if (live_eu_payload is not None) else set()
         bt_90d_payload = load_backtest_seasonal_90d()
         hydro_diag = load_hydro_diagnostics()
         vigieau_zones = load_vigieau_zones()
@@ -3738,7 +3793,7 @@ def RenderBenchmark() -> None:
                 )
 
         if use_live_source and color_mode == "drought" and chosen_map_model == "regional_lstm":
-            map_stations = all_stations
+            map_stations = list(all_stations) + [s for s in eu_stations if s["station_id"] in eu_station_ids]
         else:
             map_stations = stations
         map_stations_by_id = {s["station_id"]: s for s in map_stations}
@@ -3766,7 +3821,11 @@ def RenderBenchmark() -> None:
                         hz_tag = f" · SEAS5 {n_m}m"
                     else:
                         hz_tag = " · ESP 11yr"
-                count_badge = f"{len(map_stations)} stations"
+                count_badge = (
+                    f"{len(all_stations)} FR + {len(map_stations) - len(all_stations)} UK/DE"
+                    if (use_live_source and len(map_stations) > len(all_stations))
+                    else f"{len(map_stations)} stations"
+                )
                 st.markdown(
                     "<div style='background:#0f172a;color:#f8fafc;padding:8px 14px;border-radius:8px;"
                     "margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;"
@@ -3940,6 +3999,20 @@ def RenderBenchmark() -> None:
                         f"30 basin consensus: {agr['exact']}/{agr['total']} exact, {agr['close']} within 1 level, "
                         f"{agr['divergent']} divergent</div>",
                         unsafe_allow_html=True,
+                    )
+            if meta.get("country") in ("UK", "DE"):
+                eu_rec = ((live_eu_payload or {}).get("stations") or {}).get(selected_id) or {}
+                h_days = int(eu_rec.get("history_days") or 0)
+                if meta.get("country") == "UK":
+                    st.caption(
+                        f"Live England gauge via UK Environment Agency Hydrology API "
+                        f"(Pan European Regional LSTM EU, {h_days}d recent observed flow)."
+                    )
+                else:
+                    st.caption(
+                        f"Live Germany gauge via PEGELONLINE federal waterways API "
+                        f"(Pan European Regional LSTM EU, rolling {h_days}/180d flow history accumulated daily; "
+                        "proxy thresholds until a full seasonal record builds)."
                     )
             _render_live_station_hydrograph(
                 selected_id,

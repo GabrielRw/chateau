@@ -156,12 +156,16 @@ def test_stations_all_catalog_and_monotonic_thresholds() -> None:
 
 
 def test_live_artifacts_and_payload_schema() -> None:
-    for name in ("gr6j_params_30.json", "regional_lstm_30.pt", "hybrid_gr6j_30.pt"):
+    artifact_names = (
+        "gr6j_params_30.json",
+        "regional_lstm_30.pt",
+        "regional_lstm_200.pt",
+        "hybrid_gr6j_30.pt",
+    )
+    for name in artifact_names:
         path = ARTIFACTS_DIR / name
         assert path.is_file(), f"Missing committed live artifact: {path}"
-    total_mb = sum((ARTIFACTS_DIR / n).stat().st_size for n in (
-        "gr6j_params_30.json", "regional_lstm_30.pt", "hybrid_gr6j_30.pt"
-    )) / (1024 * 1024)
+    total_mb = sum((ARTIFACTS_DIR / n).stat().st_size for n in artifact_names) / (1024 * 1024)
     assert total_mb < 5.0
 
     assert LIVE_JSON_PATH.is_file(), f"Missing live forecast payload: {LIVE_JSON_PATH}"

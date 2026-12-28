@@ -86,21 +86,21 @@ DROUGHT_LEVEL_ORDER: tuple[str, ...] = (
 )
 
 DROUGHT_COLORS: dict[str, str] = {
-    "Bon": "#38BDF8",
-    "Vigilance": "#94A3B8",
-    "Alerte": "#FACC15",
-    "Alerte Renforcée": "#F97316",
-    "Crise": "#EF4444",
-    "No data": "#1E293B",
+    "Bon": "#1EA7FF",
+    "Vigilance": "#C7C9CC",
+    "Alerte": "#FFF000",
+    "Alerte Renforcée": "#FFA500",
+    "Crise": "#FF0000",
+    "No data": "#111111",
 }
 
 DROUGHT_RGB: dict[str, list[int]] = {
-    "Bon": [56, 189, 248, 245],
-    "Vigilance": [148, 163, 184, 245],
-    "Alerte": [250, 204, 21, 245],
-    "Alerte Renforcée": [249, 115, 22, 245],
-    "Crise": [239, 68, 68, 245],
-    "No data": [30, 41, 59, 235],
+    "Bon": [30, 167, 255, 245],
+    "Vigilance": [199, 201, 204, 245],
+    "Alerte": [255, 240, 0, 245],
+    "Alerte Renforcée": [255, 165, 0, 245],
+    "Crise": [255, 0, 0, 245],
+    "No data": [17, 17, 17, 245],
 }
 
 OBSERVED_KEY = "observed"
@@ -422,7 +422,7 @@ def build_benchmark_map_deck(
 
     return pdk.Deck(
         layers=layers,
-        initial_view_state=pdk.ViewState(latitude=46.55, longitude=2.35, zoom=5.3, pitch=0),
+        initial_view_state=pdk.ViewState(latitude=46.15, longitude=2.7, zoom=4.75, pitch=0),
         map_provider="carto",
         map_style=style_url,
         tooltip={
@@ -1495,21 +1495,27 @@ def RenderBenchmark() -> None:
                     st.divider()
                     st.markdown("**Seuils de vigilance**")
                     allowed_levels = set()
-                    for lvl in DROUGHT_LEVEL_ORDER:
-                        dot = (
-                            f"<span style='display:inline-block;width:9px;height:9px;border-radius:50%;"
-                            f"background:{DROUGHT_COLORS[lvl]};border:1px solid #0f172a;margin-right:6px;'></span>"
-                        )
-                        c_chk, c_lbl = st.columns([0.22, 0.78])
-                        checked = c_chk.checkbox(
-                            lvl,
-                            value=True,
-                            key=f"drought_lvl_{lvl}",
-                            label_visibility="collapsed",
-                        )
-                        c_lbl.markdown(f"{dot}{lvl}", unsafe_allow_html=True)
-                        if checked:
-                            allowed_levels.add(lvl)
+                    for pair_idx in range(0, len(DROUGHT_LEVEL_ORDER), 2):
+                        c_pair = st.columns([0.44, 0.56])
+                        for col_item, lvl in zip(c_pair, DROUGHT_LEVEL_ORDER[pair_idx : pair_idx + 2]):
+                            sq = (
+                                f"<span style='display:inline-block;width:10px;height:10px;"
+                                f"background:{DROUGHT_COLORS[lvl]};border:1px solid #334155;"
+                                "vertical-align:middle;margin-right:4px;flex-shrink:0;'></span>"
+                            )
+                            c_box, c_txt = col_item.columns([0.24, 0.76])
+                            checked = c_box.checkbox(
+                                lvl,
+                                value=True,
+                                key=f"drought_lvl_{lvl}",
+                                label_visibility="collapsed",
+                            )
+                            c_txt.markdown(
+                                f"<div style='font-size:11.5px;line-height:1.2;display:flex;align-items:center;'>{sq}<span>{lvl}</span></div>",
+                                unsafe_allow_html=True,
+                            )
+                            if checked:
+                                allowed_levels.add(lvl)
 
                     st.divider()
                     issue_dates_all = sorted(hydro_df["issued_at"].unique().tolist())
@@ -1603,43 +1609,65 @@ def RenderBenchmark() -> None:
                     st.session_state["benchmark_station_select"] = picked[0]["station_id"]
 
             if color_mode == "drought":
-                legend_pairs = [(lvl, DROUGHT_COLORS[lvl]) for lvl in DROUGHT_LEVEL_ORDER]
-                legend_note = "2012 to 2019 flow percentile proxies (not official decrees)"
-            elif color_mode == "gain":
-                legend_pairs = [
-                    ("Ensemble +0.15+", "#16A34A"),
-                    ("Ensemble 0 to +0.15", "#4ADE80"),
-                    ("GR6J 0 to 0.05", "#FACC15"),
-                    ("GR6J +0.05+", "#EF4444"),
-                ]
-                legend_note = "Quantile Ensemble KGE minus open loop GR6J KGE"
-            elif color_mode == "low_kge":
-                legend_pairs = [
-                    ("0.70+", "#22C55E"),
-                    ("0.40 to 0.70", "#38BDF8"),
-                    ("0.00 to 0.40", "#F59E0B"),
-                    ("Below 0.00", "#EF4444"),
-                ]
-                legend_note = "Quantile Ensemble low flow KGE"
-            else:
-                legend_pairs = list(REGIME_COLORS.items())
-                legend_note = "click any dot to inspect"
-
-            legend_items = [
-                (
-                    "<span style='display:inline-flex;align-items:center;gap:6px;margin-right:14px;'>"
-                    f"<span style='width:9px;height:9px;border-radius:50%;background:{color};"
-                    "border:1px solid #0f172a;display:inline-block;'></span>"
-                    f"{label}</span>"
+                sq_rows = "".join(
+                    (
+                        "<div style='display:flex;align-items:center;gap:8px;margin:3px 0;font-size:12px;color:#111827;'>"
+                        f"<span style='width:14px;height:14px;background:{DROUGHT_COLORS[lvl]};"
+                        "border:1px solid rgba(15,23,42,0.35);display:inline-block;flex-shrink:0;'></span>"
+                        f"<span>{lvl}</span></div>"
+                    )
+                    for lvl in DROUGHT_LEVEL_ORDER
                 )
-                for label, color in legend_pairs
-            ]
-            st.markdown(
-                "<div style='font-size:12px;margin:2px 0 8px 0;display:flex;flex-wrap:wrap;row-gap:4px;'>"
-                + "".join(legend_items)
-                + f"<span style='opacity:0.75;'>{legend_note}</span></div>",
-                unsafe_allow_html=True,
-            )
+                st.markdown(
+                    "<div style='position:relative;height:0;overflow:visible;z-index:20;pointer-events:none;'>"
+                    "<div style='position:absolute;right:12px;top:-482px;"
+                    "background:rgba(255,255,255,0.96);border:1px solid #cbd5e1;border-radius:6px;"
+                    "padding:8px 11px;box-shadow:0 2px 10px rgba(0,0,0,0.22);min-width:148px;'>"
+                    "<div style='font-size:12px;font-weight:700;color:#0f172a;margin-bottom:4px;'>"
+                    "Seuils de vigilance</div>"
+                    f"{sq_rows}</div></div>",
+                    unsafe_allow_html=True,
+                )
+                st.caption(
+                    "Colors show statistical 2012 to 2019 flow percentile proxies (not official decrees). "
+                    "Click any station dot to inspect its 14 day hydrograph below."
+                )
+            else:
+                if color_mode == "gain":
+                    legend_pairs = [
+                        ("Ensemble +0.15+", "#16A34A"),
+                        ("Ensemble 0 to +0.15", "#4ADE80"),
+                        ("GR6J 0 to 0.05", "#FACC15"),
+                        ("GR6J +0.05+", "#EF4444"),
+                    ]
+                    legend_note = "Quantile Ensemble KGE minus open loop GR6J KGE"
+                elif color_mode == "low_kge":
+                    legend_pairs = [
+                        ("0.70+", "#22C55E"),
+                        ("0.40 to 0.70", "#38BDF8"),
+                        ("0.00 to 0.40", "#F59E0B"),
+                        ("Below 0.00", "#EF4444"),
+                    ]
+                    legend_note = "Quantile Ensemble low flow KGE"
+                else:
+                    legend_pairs = list(REGIME_COLORS.items())
+                    legend_note = "click any dot to inspect"
+
+                legend_items = [
+                    (
+                        "<span style='display:inline-flex;align-items:center;gap:6px;margin-right:14px;'>"
+                        f"<span style='width:9px;height:9px;border-radius:50%;background:{color};"
+                        "border:1px solid #0f172a;display:inline-block;'></span>"
+                        f"{label}</span>"
+                    )
+                    for label, color in legend_pairs
+                ]
+                st.markdown(
+                    "<div style='font-size:12px;margin:2px 0 8px 0;display:flex;flex-wrap:wrap;row-gap:4px;'>"
+                    + "".join(legend_items)
+                    + f"<span style='opacity:0.75;'>{legend_note}</span></div>",
+                    unsafe_allow_html=True,
+                )
 
         selected_id = st.selectbox(
             "Select a station to inspect",

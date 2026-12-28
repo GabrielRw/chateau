@@ -187,7 +187,10 @@ def test_hydrograph_chart_filters_nans_in_vega_spec():
         _render_station_hydrograph("W271000101", df)
     assert len(captured_specs) == 1
     assert "NaN" not in captured_specs[0]
-    json.loads(captured_specs[0])
+    spec = json.loads(captured_specs[0])
+    assert "vconcat" in spec
+    all_params = spec.get("params", []) + spec["vconcat"][1].get("params", [])
+    assert any(p.get("name") == "hydro_zoom" for p in all_params)
 
 
 def test_lead_day_skill_curve_covers_all_14_days_and_6_models():

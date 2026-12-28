@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pydeck as pdk
 import streamlit as st
+import streamlit.components.v1 as components
 from views.map import (
     CARTO_POSITRON_NO_LABELS,
     load_france_geo_layers,
@@ -2179,10 +2180,19 @@ def RenderBenchmark() -> None:
                 selection_mode="single-object",
                 key="benchmark_pydeck_map",
             )
+            picked_id: str | None = None
             if map_event and getattr(map_event, "selection", None):
                 picked = map_event.selection.get("objects", {}).get("benchmark_stations") or []
                 if picked and picked[0].get("station_id") in valid_ids:
-                    st.session_state["benchmark_station_select"] = picked[0]["station_id"]
+                    picked_id = str(picked[0]["station_id"])
+            if picked_id is not None:
+                if picked_id != st.session_state.get("_last_map_picked_id"):
+                    st.session_state["benchmark_station_select"] = picked_id
+                    st.session_state["_last_map_picked_id"] = picked_id
+                    st.session_state["_scroll_to_station_curve"] = True
+                    st.session_state["_scroll_nonce"] = int(st.session_state.get("_scroll_nonce", 0)) + 1
+            else:
+                st.session_state["_last_map_picked_id"] = None
 
             if color_mode == "drought":
                 sq_rows = "".join(
@@ -2208,7 +2218,7 @@ def RenderBenchmark() -> None:
                     "Each mini pie chart shows the probability split across the 5 alert levels "
                     "derived from the model's p10 to p90 forecast interval (solid circle for "
                     "deterministic GR6J or Observed). Thresholds are 2012 to 2019 flow percentile "
-                    "proxies (not official decrees). Click any station marker to inspect its 14 day hydrograph."
+                    "proxies (not official decrees). Click any station marker to jump straight to its 14 day hydrograph below."
                 )
             else:
                 if color_mode == "gain":
@@ -2247,6 +2257,7 @@ def RenderBenchmark() -> None:
                     unsafe_allow_html=True,
                 )
 
+        st.markdown("<div id='station-curve-anchor'></div>", unsafe_allow_html=True)
         selected_id = st.selectbox(
             "Select a station to inspect",
             options=station_ids,
@@ -2269,6 +2280,26 @@ def RenderBenchmark() -> None:
             _render_live_station_hydrograph(selected_id, live_payload, station_meta=meta)
         elif hydro_df is not None:
             _render_station_hydrograph(selected_id, hydro_df, station_meta=meta)
+
+        if st.session_state.pop("_scroll_to_station_curve", False):
+            nonce = int(st.session_state.get("_scroll_nonce", 0))
+            components.html(
+                f"""<!-- scroll-{nonce} -->
+                <script>
+                (function() {{
+                  setTimeout(function() {{
+                    try {{
+                      var el = window.parent.document.getElementById('station-curve-anchor');
+                      if (el) {{
+                        el.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+                      }}
+                    }} catch (e) {{}}
+                  }}, 80);
+                }})();
+                </script>
+                """,
+                height=0,
+            )
 
         st.subheader("Station metrics and KGE comparison", anchor=False)
         station_selected = _render_model_tickboxes("station_show")

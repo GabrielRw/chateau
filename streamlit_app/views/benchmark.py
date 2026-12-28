@@ -1196,6 +1196,9 @@ def _render_live_station_hydrograph_90d(
 
     issued_at = str(live_90d_payload.get("issued_at") or live_payload.get("issued_at") or "")
     nwp_days = int(live_90d_payload.get("nwp_days", 14))
+    w_src = str(live_90d_payload.get("weather_source", "esp_11yr"))
+    n_mem = int(live_90d_payload.get("ensemble_members", 11))
+    is_seas5 = w_src == "ecmwf_seas5"
 
     c1, c2, c3, c_scale = st.columns([1.0, 1.3, 1.15, 1.0])
     show_obs = c1.checkbox("Observed (30d)", value=True, key="live90_show_obs")
@@ -1218,9 +1221,9 @@ def _render_live_station_hydrograph_90d(
 
     obs_lbl = "Observed (Hub'Eau)"
     nwp_lbl = "Days 1 to 14 (NWP)"
-    esp_lbl = "Days 15 to 90 (ESP 11yr)"
+    esp_lbl = f"Days 15 to 90 (ECMWF SEAS5)" if is_seas5 else "Days 15 to 90 (ESP 11yr)"
     nwp_band_lbl = "NWP p10 to p90"
-    esp_band_lbl = "ESP 11yr p10 to p90"
+    esp_band_lbl = f"SEAS5 {n_mem}m p10 to p90" if is_seas5 else "ESP 11yr p10 to p90"
     q05_lbl = "Monthly Q05 (Crise)"
     q25_lbl = "Monthly Q25 (Vigilance)"
 
@@ -1313,19 +1316,27 @@ def _render_live_station_hydrograph_90d(
             .encode(x=alt.X("d:T"), tooltip=[alt.Tooltip("d:T", title="Issued")])
         )
     if len(fcst_dates) >= nwp_days:
+        divider_title = "Day 14 (NWP | SEAS5)" if is_seas5 else "Day 14 (NWP | ESP)"
         layers.append(
             alt.Chart(alt.Data(values=[{"d": str(fcst_dates[nwp_days - 1])}]))
             .mark_rule(color="#F59E0B", strokeDash=[3, 3], strokeWidth=1.3)
-            .encode(x=alt.X("d:T"), tooltip=[alt.Tooltip("d:T", title="Day 14 (NWP | ESP)")])
+            .encode(x=alt.X("d:T"), tooltip=[alt.Tooltip("d:T", title=divider_title)])
         )
 
     chart = (layers[0] if len(layers) == 1 else alt.layer(*layers)).properties(width="container", height=330)
     st.altair_chart(chart, width="stretch")
-    st.caption(
-        f"Issued on {issued_at}. Days 1 to {nwp_days} use OpenMeteo NWP weather; days {nwp_days + 1} to "
-        f"{len(fcst_dates)} roll Regional LSTM 200 autoregressively over 11 historical French climate "
-        "years (2011 to 2021). Note that raw 11 year spread is underdispersive beyond day 14."
-    )
+    if is_seas5:
+        st.caption(
+            f"Issued on {issued_at}. Days 1 to {nwp_days} use OpenMeteo NWP weather; days {nwp_days + 1} to "
+            f"{len(fcst_dates)} roll Regional LSTM 200 autoregressively over live ECMWF SEAS5 "
+            f"({n_mem} dynamical seasonal ensemble members, with automatic 11 year ESP fallback)."
+        )
+    else:
+        st.caption(
+            f"Issued on {issued_at}. Days 1 to {nwp_days} use OpenMeteo NWP weather; days {nwp_days + 1} to "
+            f"{len(fcst_dates)} roll Regional LSTM 200 autoregressively over 11 historical French climate "
+            "years (2011 to 2021). Note that raw 11 year spread is underdispersive beyond day 14."
+        )
 
 
 def _render_live_station_hydrograph(
@@ -2783,6 +2794,9 @@ def RenderBenchmark() -> None:
                         if chosen_map_model == "regional_lstm" and live_90d_payload is not None:
                             if chosen_lead_map <= 14:
                                 st.caption("Days 1 to 14: OpenMeteo NWP weather forecast.")
+                            elif str(live_90d_payload.get("weather_source", "")) == "ecmwf_seas5":
+                                n_m = int(live_90d_payload.get("ensemble_members", 51))
+                                st.caption(f"Days 15 to 90: ECMWF SEAS5 seasonal weather ({n_m} ensemble members).")
                             else:
                                 st.caption("Days 15 to 90: Seasonal ESP (11 historical climate years, 2011 to 2021).")
                         if chosen_map_model != "regional_lstm" and len(all_stations) > len(stations):
@@ -2870,7 +2884,13 @@ def RenderBenchmark() -> None:
                 banner_prefix = "Prévision en direct" if use_live_source else "Prévision"
                 hz_tag = ""
                 if use_live_source and chosen_map_model == "regional_lstm" and live_90d_payload is not None:
-                    hz_tag = " · NWP" if chosen_lead_map <= 14 else " · ESP 11yr"
+                    if chosen_lead_map <= 14:
+                        hz_tag = " · NWP"
+                    elif str(live_90d_payload.get("weather_source", "")) == "ecmwf_seas5":
+                        n_m = int(live_90d_payload.get("ensemble_members", 51))
+                        hz_tag = f" · SEAS5 {n_m}m"
+                    else:
+                        hz_tag = " · ESP 11yr"
                 count_badge = f"{len(map_stations)} stations"
                 st.markdown(
                     "<div style='background:#0f172a;color:#f8fafc;padding:8px 14px;border-radius:8px;"

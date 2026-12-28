@@ -25,6 +25,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+import requests
 import torch
 
 from model.hydro.features import (
@@ -55,6 +56,7 @@ LIVE_90D_PATH = RESULTS_DIR / "live_forecasts_90d.json.gz"
 HORIZON_90D = 90
 NWP_DAYS = 14
 ESP_YEARS: tuple[int, ...] = tuple(range(2011, 2022))
+OPENMETEO_SEASONAL_URL = "https://seasonal-api.open-meteo.com/v1/seasonal"
 
 
 def load_esp_climate_grid(path: Path = ESP_GRID_PATH) -> dict[str, Any]:
@@ -233,6 +235,184 @@ def _initial_snow_bands(
     return packs
 
 
+def _member_keys(daily: Mapping[str, Any], base: str) -> list[str]:
+    keys: list[str] = []
+    if base in daily:
+        keys.append(base)
+    member_suffixes = sorted(
+        k for k in daily.keys() if k.startswith(f"{base}_member")
+    )
+    keys.extend(member_suffixes)
+    return keys
+
+
+def fetch_ecmwf_seas5_grid(
+    lats: np.ndarray,
+    lons: np.ndarray,
+    *,
+    forecast_days: int = 100,
+    batch_size: int = 8,
+    delay_s: float = 1.5,
+) -> dict[str, Any] | None:
+    """Fetch live ECMWF SEAS5 51 member daily weather across French grid cells.
+
+    Returns None if fewer than 80% of grid cells succeed so callers can fall back
+    to the offline 11 year ESP climate grid.
+    """
+    n_cells = len(lats)
+    if n_cells == 0:
+        return None
+    n_batches = (n_cells + batch_size - 1) // batch_size
+
+    raw_cells: dict[int, tuple[np.ndarray, np.ndarray, list[str]]] = {}
+    ref_times: list[str] | None = None
+    n_members_ref: int | None = None
+
+    for b0 in range(0, n_cells, batch_size):
+        b1 = min(n_cells, b0 + batch_size)
+        lat_str = ",".join(f"{float(x):.4f}" for x in lats[b0:b1])
+        lon_str = ",".join(f"{float(x):.4f}" for x in lons[b0:b1])
+        payload = None
+        for attempt in range(1, 5):
+            try:
+                resp = requests.get(
+                    OPENMETEO_SEASONAL_URL,
+                    params={
+                        "latitude": lat_str,
+                        "longitude": lon_str,
+                        "daily": "precipitation_sum,temperature_2m_mean",
+                        "forecast_days": int(forecast_days),
+                        "models": "ecmwf_seas5",
+                        "timezone": "UTC",
+                    },
+                    timeout=60,
+                )
+                if resp.status_code == 429:
+                    wait = 3.0 * attempt * attempt
+                    print(
+                        f"  429 on SEAS5 batch {(b0 // batch_size) + 1}/{n_batches}, sleeping {wait:.0f}s...",
+                        flush=True,
+                    )
+                    time.sleep(wait)
+                    continue
+                resp.raise_for_status()
+                payload = resp.json()
+                break
+            except Exception as exc:
+                wait = 3.0 * attempt
+                print(
+                    f"  retry {attempt} SEAS5 batch {(b0 // batch_size) + 1}/{n_batches}: {exc}",
+                    flush=True,
+                )
+                time.sleep(wait)
+
+        if payload is None:
+            continue
+        items = payload if isinstance(payload, list) else [payload]
+        for offset, item in enumerate(items):
+            daily = item.get("daily") or {}
+            times = daily.get("time") or []
+            p_keys = _member_keys(daily, "precipitation_sum")
+            t_keys = _member_keys(daily, "temperature_2m_mean")
+            n_m = min(len(p_keys), len(t_keys))
+            if not times or n_m == 0:
+                continue
+            if ref_times is None:
+                ref_times = list(times)
+            if n_members_ref is None:
+                n_members_ref = n_m
+            n_use = min(n_m, n_members_ref)
+            n_d = len(times)
+            p_arr = np.zeros((n_use, n_d), dtype=np.float32)
+            t_arr = np.zeros((n_use, n_d), dtype=np.float32)
+            for mi in range(n_use):
+                pv = pd.to_numeric(daily[p_keys[mi]], errors="coerce")
+                pv = np.asarray(pv, dtype=np.float64)
+                p_arr[mi] = np.where(np.isfinite(pv), np.maximum(pv, 0.0), 0.0).astype(np.float32)
+                tv = pd.to_numeric(daily[t_keys[mi]], errors="coerce")
+                ts = pd.Series(np.asarray(tv, dtype=np.float64)).interpolate(limit_direction="both").fillna(10.0)
+                t_arr[mi] = ts.to_numpy(dtype=np.float32)
+            raw_cells[b0 + offset] = (p_arr, t_arr, list(times))
+
+        if b1 < n_cells:
+            time.sleep(delay_s)
+
+    if ref_times is None or n_members_ref is None or len(raw_cells) < 0.8 * n_cells:
+        print(
+            f"  SEAS5 coverage too low ({len(raw_cells)}/{n_cells}); falling back to 11yr ESP grid.",
+            flush=True,
+        )
+        return None
+
+    n_days = len(ref_times)
+    dates_i32 = np.array([int(str(d).replace("-", "")) for d in ref_times], dtype=np.int32)
+    date_to_idx = {int(d): i for i, d in enumerate(dates_i32.tolist())}
+    precip_all = np.zeros((n_cells, n_members_ref, n_days), dtype=np.float32)
+    temp_all = np.zeros((n_cells, n_members_ref, n_days), dtype=np.float32)
+    valid_mask = np.zeros(n_cells, dtype=bool)
+    for ci, (pa, ta, _) in raw_cells.items():
+        if pa.shape[1] == n_days and pa.shape[0] == n_members_ref:
+            precip_all[ci] = pa
+            temp_all[ci] = ta
+            valid_mask[ci] = True
+
+    if int(valid_mask.sum()) < 0.8 * n_cells:
+        return None
+
+    # Fill any missing cell (<=20%) from nearest valid cell
+    valid_idxs = np.flatnonzero(valid_mask)
+    for ci in range(n_cells):
+        if valid_mask[ci]:
+            continue
+        near = valid_idxs[nearest_grid_cell(float(lats[ci]), float(lons[ci]), lats[valid_idxs], lons[valid_idxs])]
+        precip_all[ci] = precip_all[near]
+        temp_all[ci] = temp_all[near]
+
+    print(
+        f"  Fetched ECMWF SEAS5 ({n_members_ref} members, {n_days} days, "
+        f"{int(valid_mask.sum())}/{n_cells} exact cells).",
+        flush=True,
+    )
+    return {
+        "lats": np.asarray(lats, dtype=np.float64),
+        "lons": np.asarray(lons, dtype=np.float64),
+        "dates": dates_i32,
+        "date_to_idx": date_to_idx,
+        "precip_mm": precip_all,
+        "temp_c": temp_all,
+        "n_members": int(n_members_ref),
+    }
+
+
+def extract_seas5_weather_scenarios(
+    seas5_grid: Mapping[str, Any],
+    cell_idx: int,
+    fut_dates: pd.DatetimeIndex,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return (precip, temp) arrays of shape (n_members, len(fut_dates)) from SEAS5 grid.
+
+    Safely forward/backward fills dates outside the SEAS5 range so zero NaNs reach the LSTM.
+    """
+    date_to_idx: dict[int, int] = seas5_grid["date_to_idx"]
+    p_cell = np.asarray(seas5_grid["precip_mm"][cell_idx], dtype=np.float64)
+    t_cell = np.asarray(seas5_grid["temp_c"][cell_idx], dtype=np.float64)
+    n_m, max_d = p_cell.shape
+    n_d = len(fut_dates)
+    out_p = np.zeros((n_m, n_d), dtype=np.float64)
+    out_t = np.zeros((n_m, n_d), dtype=np.float64)
+    last_valid = max(0, max_d - 1)
+    for di, ts in enumerate(fut_dates):
+        key = int(ts.year) * 10000 + int(ts.month) * 100 + int(ts.day)
+        g_idx = date_to_idx.get(key)
+        if g_idx is None:
+            g_idx = last_valid if key > int(seas5_grid["dates"][-1]) else 0
+        else:
+            last_valid = g_idx
+        out_p[:, di] = p_cell[:, g_idx]
+        out_t[:, di] = t_cell[:, g_idx]
+    return out_p, out_t
+
+
 def _prepare_station_esp_inputs(
     model: RegionalLSTMForecaster,
     df: pd.DataFrame,
@@ -243,13 +423,13 @@ def _prepare_station_esp_inputs(
     nwp_days: int = NWP_DAYS,
     horizon: int = HORIZON_90D,
     years: Sequence[int] = ESP_YEARS,
+    seas5_grid: Mapping[str, Any] | None = None,
     nwp_p10_p50_p90: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> dict[str, Any] | None:
-    """Prepare initial 180d encoder state and (n_y, 90, dyn_dim) future features."""
+    """Prepare initial 180d encoder state and (n_members, 90, dyn_dim) future features."""
     frame = df.sort_index()
     t0 = pd.Timestamp(issued_at)
     seq_len = model.seq_len
-    n_y = len(years)
     esp_days = horizon - nwp_days
 
     fut_all_idx = pd.date_range(t0 + pd.Timedelta(days=1), periods=horizon, freq="D")
@@ -302,12 +482,16 @@ def _prepare_station_esp_inputs(
     )
     init_emas = np.array([float(comb_dyn_df[f"ema{span}"].iloc[-1]) for span in EMA_SPANS], dtype=np.float64)
 
-    # Extract 11 historical climate scenarios for days 15..98 (padded to multiple of 14)
+    # Extract ensemble weather scenarios for days 15..98 (ECMWF SEAS5 51m or offline 11yr ESP)
     cell_idx = nearest_grid_cell(lat_deg, float(meta.get("lon", 2.0)), grid["lats"], grid["lons"])
-    p_esp, t_esp = extract_esp_weather_scenarios(grid, cell_idx, fut_esp_padded_idx, years=years)
+    if seas5_grid is not None:
+        p_esp, t_esp = extract_seas5_weather_scenarios(seas5_grid, cell_idx, fut_esp_padded_idx)
+    else:
+        p_esp, t_esp = extract_esp_weather_scenarios(grid, cell_idx, fut_esp_padded_idx, years=years)
+    n_y = int(p_esp.shape[0])
     esp_raw = _continue_dynamic_features_esp(
         fut_esp_padded_idx, p_esp, t_esp, init_bands, init_emas, hypso, lat_deg
-    )  # (n_y, n_ar_steps*14, dyn_dim)
+    )  # (n_members, n_ar_steps*14, dyn_dim)
 
     q_mean = _resolve_q_mean(frame, meta)
     static_z = model._standardize_static(
@@ -464,11 +648,41 @@ def run_live_seasonal_90d(
     grid_path: Path = ESP_GRID_PATH,
     device: str = "cpu",
     checkpoint_name: str = "regional_lstm_200.pt",
+    use_seas5: bool = True,
+    chunk_size: int = 100,
 ) -> dict[str, Any]:
-    """Generate and save gzipped 90 day ESP forecasts for all stations."""
+    """Generate and save gzipped 90 day seasonal forecasts (ECMWF SEAS5 51m or ESP 11yr)."""
     t0 = time.perf_counter()
     grid = load_esp_climate_grid(grid_path)
-    items: list[tuple[str, dict[str, Any]]] = []
+    seas5_grid: dict[str, Any] | None = None
+    if use_seas5:
+        print(
+            f"Fetching live ECMWF SEAS5 seasonal weather for {len(grid['lats'])} French grid cells...",
+            flush=True,
+        )
+        try:
+            seas5_grid = fetch_ecmwf_seas5_grid(grid["lats"], grid["lons"])
+        except Exception as exc:
+            print(f"  Warning: ECMWF SEAS5 fetch failed ({exc}); using 11yr ESP grid.", flush=True)
+            seas5_grid = None
+
+    weather_source = "ecmwf_seas5" if seas5_grid is not None else "esp_11yr"
+    n_members = int(seas5_grid["n_members"]) if seas5_grid is not None else len(ESP_YEARS)
+
+    stations_out: dict[str, Any] = {}
+    pending: list[tuple[str, dict[str, Any]]] = []
+
+    def _flush_chunk(chunk: list[tuple[str, dict[str, Any]]]) -> None:
+        if not chunk:
+            return
+        rollouts = rollout_90d_esp_batch(lstm, chunk, device=device, batch_size=512)
+        for sid, res in rollouts.items():
+            stations_out[sid] = {
+                "p10": _round_list(res["p10"], 2),
+                "p50": _round_list(res["p50"], 2),
+                "p90": _round_list(res["p90"], 2),
+            }
+
     for meta in stations:
         sid = str(meta["station_id"])
         df = frames_by_id.get(sid)
@@ -476,29 +690,26 @@ def run_live_seasonal_90d(
         if df is None or df.empty or nwp is None:
             continue
         item = _prepare_station_esp_inputs(
-            lstm, df, meta, issued_at, grid, nwp_p10_p50_p90=nwp
+            lstm, df, meta, issued_at, grid, seas5_grid=seas5_grid, nwp_p10_p50_p90=nwp
         )
         if item is not None:
-            items.append((sid, item))
+            pending.append((sid, item))
+        if len(pending) >= chunk_size:
+            _flush_chunk(pending)
+            pending.clear()
+    _flush_chunk(pending)
 
-    rollouts = rollout_90d_esp_batch(lstm, items, device=device, batch_size=512)
     forecast_dates = [
         (issued_at + timedelta(days=k)).isoformat() for k in range(1, HORIZON_90D + 1)
     ]
-    stations_out = {
-        sid: {
-            "p10": _round_list(res["p10"], 2),
-            "p50": _round_list(res["p50"], 2),
-            "p90": _round_list(res["p90"], 2),
-        }
-        for sid, res in rollouts.items()
-    }
     payload = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "issued_at": issued_at.isoformat(),
         "horizon_days": HORIZON_90D,
         "nwp_days": NWP_DAYS,
-        "esp_years": list(ESP_YEARS),
+        "weather_source": weather_source,
+        "ensemble_members": n_members,
+        "esp_years": list(ESP_YEARS) if weather_source == "esp_11yr" else None,
         "forecast_dates": forecast_dates,
         "checkpoint": checkpoint_name,
         "coverage": {
@@ -513,6 +724,7 @@ def run_live_seasonal_90d(
     output_path.write_bytes(gzip.compress(raw, compresslevel=9))
     print(
         f"Wrote {output_path} ({output_path.stat().st_size / 1024:.1f} KB gz) | "
+        f"source={weather_source} ({n_members} members), "
         f"stations={len(stations_out)}/{len(stations)} in {payload['runtime_seconds']:.1f}s.",
         flush=True,
     )

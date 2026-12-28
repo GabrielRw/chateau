@@ -47,6 +47,13 @@ DEFAULT_OUTPUT_PATH = RESULTS_DIR / "live_forecasts_latest.json"
 HUBEAU_URL = "https://hubeau.eaufrance.fr/api/v2/hydrometrie/obs_elab"
 OPENMETEO_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 OPENMETEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+VIGIEAU_URL = "https://api.vigieau.beta.gouv.fr/api/zones"
+VIGIEAU_SEVERITY: dict[str, tuple[int, str]] = {
+    "vigilance": (1, "Vigilance"),
+    "alerte": (2, "Alerte"),
+    "alerte_renforcee": (3, "Alerte Renforcée"),
+    "crise": (4, "Crise"),
+}
 
 LIVE_MODELS: tuple[str, ...] = (
     "regional_lstm",
@@ -495,6 +502,45 @@ def _run_hybrid_live(
     return hybrid.predict(samples, horizon=horizon, device="cpu")
 
 
+def fetch_vigieau_status(lat: float, lon: float) -> dict[str, str] | None:
+    """Query the official French VigiEau API for the highest active surface water decree."""
+    payload = _get_json_with_retry(
+        VIGIEAU_URL,
+        {
+            "lon": round(float(lon), 4),
+            "lat": round(float(lat), 4),
+            "typeEau": "SUP",
+        },
+        timeout=15,
+        retries=2,
+        backoff=1.0,
+    )
+    if not isinstance(payload, list) or not payload:
+        return None
+    best_rank = 0
+    best_label = ""
+    best_zone = ""
+    for z in payload:
+        if not isinstance(z, dict):
+            continue
+        raw_lvl = str(z.get("niveauGravite") or "").lower().strip()
+        rank, label = VIGIEAU_SEVERITY.get(raw_lvl, (0, ""))
+        if rank > best_rank:
+            best_rank = rank
+            best_label = label
+            best_zone = str(z.get("nom") or "").strip()
+    if best_rank == 0:
+        return None
+    return {"level": best_label, "zone": best_zone}
+
+
+def _fetch_vigieau_safe(station_id: str, lat: float, lon: float) -> tuple[str, dict[str, str] | None]:
+    try:
+        return station_id, fetch_vigieau_status(lat, lon)
+    except Exception:
+        return station_id, None
+
+
 def _fetch_flow_safe(station_id: str, start_date: date) -> tuple[str, pd.Series, str | None]:
     try:
         return station_id, fetch_hubeau_flow(station_id, start_date), None
@@ -583,6 +629,20 @@ def run_live_pipeline(
         fcst_df = fcst_map.get(sid, pd.DataFrame(columns=["precip_mm", "temp_c"]))
         weather_map[sid] = _merge_arch_and_fcst(arch_df, fcst_df)
 
+    print(
+        f"Fetching official VigiEau decrees for {len(stations)} stations...",
+        flush=True,
+    )
+    vigieau_map: dict[str, dict[str, str]] = {}
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for sid, vig in pool.map(
+            lambda s: _fetch_vigieau_safe(str(s["station_id"]), float(s["lat"]), float(s["lon"])),
+            stations,
+        ):
+            if vig is not None:
+                vigieau_map[sid] = vig
+    print(f"  VigiEau fetch done ({len(vigieau_map)} active decrees).", flush=True)
+
     forecast_dates = [
         (issued_at + timedelta(days=h)).isoformat() for h in range(1, HORIZON_DAYS + 1)
     ]
@@ -642,7 +702,7 @@ def run_live_pipeline(
         hist_flow = df["flow_m3s"].reindex(hist_idx).to_numpy(dtype=np.float64)
         fut_precip = df["precip_nwp"].reindex(fut_idx).to_numpy(dtype=np.float64)
 
-        stations_out[sid] = {
+        entry_out: dict[str, Any] = {
             "last_observed_date": last_obs_date.isoformat() if last_obs_date is not None else None,
             "last_observed_flow_m3s": round(float(last_obs_flow), 3) if last_obs_flow is not None else None,
             "flow_gap_days": gap_days,
@@ -652,6 +712,9 @@ def run_live_pipeline(
             "forecast_precip_mm": _round_list(fut_precip, 1),
             "forecasts": forecasts_entry,
         }
+        if sid in vigieau_map:
+            entry_out["vigieau"] = vigieau_map[sid]
+        stations_out[sid] = entry_out
 
     payload = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -663,12 +726,14 @@ def run_live_pipeline(
         "sources": {
             "flow": "Hub'Eau Hydrometrie API v2 (QmnJ daily mean flow)",
             "weather": "OpenMeteo Archive + Forecast API (batched daily precipitation & mean temperature)",
+            "vigieau": "VigiEau API (official prefectural surface water drought decrees)",
         },
         "coverage": {
             "stations_total": len(stations),
             "stations_benchmark_30": len(bench_ids),
             "stations_with_recent_flow": ok_flow,
             "stations_with_weather": ok_weather,
+            "stations_with_vigieau_decree": len(vigieau_map),
         },
         "runtime_seconds": round(time.perf_counter() - t_start, 2),
         "stations": stations_out,

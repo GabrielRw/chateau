@@ -101,6 +101,20 @@ def test_fetch_openmeteo_weather_batch_handles_multi_and_single() -> None:
     assert len(single["S1"]) == 2
 
 
+def test_fetch_vigieau_status_picks_highest_severity_and_handles_empty() -> None:
+    sample = [
+        {"nom": "Zone A", "niveauGravite": "vigilance"},
+        {"nom": "Craie de Champagne", "niveauGravite": "alerte_renforcee"},
+        {"nom": "Zone C", "niveauGravite": "alerte"},
+    ]
+    with patch.object(rlf, "_get_json_with_retry", return_value=sample):
+        out = rlf.fetch_vigieau_status(49.0, 3.9)
+    assert out == {"level": "Alerte Renforcée", "zone": "Craie de Champagne"}
+
+    with patch.object(rlf, "_get_json_with_retry", return_value=[]):
+        assert rlf.fetch_vigieau_status(49.0, 3.9) is None
+
+
 def test_build_station_live_frame_splits_history_and_future_and_handles_missing_flow() -> None:
     issued = date(2026, 12, 28)
     dates = pd.date_range(issued - timedelta(days=20), issued + timedelta(days=14), freq="D")
@@ -154,6 +168,8 @@ def test_live_artifacts_and_payload_schema() -> None:
     payload = json.loads(LIVE_JSON_PATH.read_text(encoding="utf-8"))
     assert payload["horizon_days"] == 14
     assert payload["models"] == list(rlf.LIVE_MODELS)
+    assert "vigieau" in payload["sources"]
+    assert "stations_with_vigieau_decree" in payload["coverage"]
     assert len(payload["forecast_dates"]) == 14
     assert len(payload["history_dates"]) == 30
     assert len(payload["stations"]) > 600

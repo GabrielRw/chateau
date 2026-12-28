@@ -42,15 +42,15 @@ def _render_brand_header() -> None:
     uri = _logo_data_uri()
     img_html = (
         f"<img src='{uri}' alt=\"Chat'eau logo\" "
-        "style='width:84px;height:84px;object-fit:contain;image-rendering:pixelated;display:block;'/>"
+        "style='width:60px;height:60px;object-fit:contain;image-rendering:pixelated;display:block;'/>"
         if uri
         else ""
     )
     st.markdown(
-        "<div style='display:flex;align-items:center;gap:16px;margin:0 0 12px 0;'>"
+        "<div style='display:flex;align-items:center;gap:14px;margin:0 0 4px 0;'>"
         f"{img_html}"
         "<div style='display:flex;flex-direction:column;line-height:1.15;'>"
-        "<span style='font-size:2.05rem;font-weight:750;letter-spacing:-0.02em;'>Chat&#39;eau</span>"
+        "<span style='font-size:1.75rem;font-weight:750;letter-spacing:-0.02em;'>Chat&#39;eau</span>"
         "<span style='font-size:0.9rem;'>France river forecasting &amp; drought bulletin</span>"
         "</div></div>",
         unsafe_allow_html=True,

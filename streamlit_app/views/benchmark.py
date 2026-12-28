@@ -1989,7 +1989,12 @@ def _render_live_station_hydrograph_90d(
     def _safe(v: float) -> float:
         return max(float(v), 1e-3) if use_log else float(v)
 
-    obs_lbl = "Observed (Hub'Eau)"
+    country = (station_meta or {}).get("country")
+    obs_lbl = (
+        "Observed (UK EA)"
+        if country == "UK"
+        else ("Observed (PEGELONLINE)" if country == "DE" else "Observed (Hub'Eau)")
+    )
     nwp_lbl = "Days 1 to 14 (NWP)"
     esp_lbl = "Days 15 to 90 (SEAS5)" if is_seas5 else "Days 15 to 90 (ESP)"
     bf_lbl = "Baseflow (LH)"
@@ -2001,7 +2006,12 @@ def _render_live_station_hydrograph_90d(
     line_rows: list[dict[str, Any]] = []
     band_rows: list[dict[str, Any]] = []
     if show_obs:
-        hist = entry.get("history") or {}
+        raw_hist = entry.get("history")
+        hist = (
+            {"flow_m3s": raw_hist}
+            if isinstance(raw_hist, list)
+            else (raw_hist if isinstance(raw_hist, dict) else {})
+        )
         h_dates = hist.get("dates") or live_payload.get("history_dates") or []
         h_flows = hist.get("flow_m3s") or []
         for d_str, val in zip(h_dates, h_flows):
@@ -2262,7 +2272,12 @@ def _render_live_station_hydrograph(
     def _safe_flow(v: float) -> float:
         return max(float(v), 1e-3) if use_log else float(v)
 
-    hist = entry.get("history") or {}
+    raw_hist = entry.get("history")
+    hist = (
+        {"flow_m3s": raw_hist}
+        if isinstance(raw_hist, list)
+        else (raw_hist if isinstance(raw_hist, dict) else {})
+    )
     hist_dates = hist.get("dates") or live_payload.get("history_dates") or []
     hist_flows = hist.get("flow_m3s") or []
     hist_precip = hist.get("precip_mm") or []
@@ -2276,7 +2291,12 @@ def _render_live_station_hydrograph(
     )
     band_labels = [f"{MODEL_LABELS[m]} band" for m in band_models]
 
-    obs_label = "Observed (Hub'Eau)"
+    country = (station_meta or {}).get("country")
+    obs_label = (
+        "Observed (UK EA)"
+        if country == "UK"
+        else ("Observed (PEGELONLINE)" if country == "DE" else "Observed (Hub'Eau)")
+    )
     line_domain: list[str] = []
     line_colors: list[str] = []
     dash_patterns: list[list[int]] = []

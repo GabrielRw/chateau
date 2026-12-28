@@ -5,174 +5,235 @@
 <h1 align="center">Chat'eau</h1>
 
 <p align="center">
-  <strong>River flow forecasting, drought bulletins, and human reviewed water plans for France.</strong>
+  <strong>Seamless 1 to 90 day river flow and drought forecasting across 654 French gauging stations, built on CAMELS FR, Hub'Eau, OpenMeteo NWP, ECMWF SEAS5, and VigiEau.</strong>
   <br>
-  <em>Fork of <a href="https://github.com/kacigaya/mistral-hackathon">kacigaya/mistral-hackathon</a>, originally built by four contributors at the Mistral Hackathon on 5 December 2026.</em>
+  <a href="https://chateau-pesnjbgxqrsnjhtddzdah4.streamlit.app/"><strong>Open the live app</strong></a> · <a href="#verified-benchmarks-and-measurement-files">Benchmarks and data files</a> · <a href="#complete-experiment-and-ablation-catalog">Experiments</a> · <a href="#data-sources-and-public-apis">Sources</a>
 </p>
-
-<div align="center">
-  <img width="640" height="360" alt="7a4778be-e253-461a-b6b2-9ca8540c145a" src="https://github.com/user-attachments/assets/64fa74d2-68cd-4c19-b6b2-9ca8540c145a" />
-</div>
 
 <p align="center">
   <a href="https://www.python.org/"><img alt="Python 3.12" src="https://shieldcn.dev/badge/Python-3.12-3776ab.svg?variant=secondary&amp;logo=python"></a>
-  <a href="https://streamlit.io/"><img alt="Streamlit 1.68" src="https://shieldcn.dev/badge/Streamlit-1.68-ff4b4b.svg?variant=secondary&amp;logo=streamlit"></a>
-  <a href="https://clickhouse.com/docs"><img alt="ClickHouse" src="https://shieldcn.dev/badge/ClickHouse-Cloud-ffcc01.svg?variant=secondary&amp;logo=clickhouse"></a>
-  <a href="https://docs.mistral.ai/models/mistral-large-4-0.md"><img alt="Mistral Large 4 and Timestral" src="https://shieldcn.dev/badge/Mistral-Large_4_%2B_Timestral-fa520f.svg?variant=secondary&amp;logo=mistralai"></a>
-  <a href="https://fastapi.tiangolo.com/"><img alt="FastAPI" src="https://shieldcn.dev/badge/FastAPI-CPU_Inference-009688.svg?variant=secondary&amp;logo=fastapi"></a>
-  <a href="https://langfuse.com/docs"><img alt="Langfuse 5.3" src="https://shieldcn.dev/badge/Langfuse-5.3-000000.svg?variant=secondary"></a>
+  <a href="https://pytorch.org/"><img alt="PyTorch CPU" src="https://shieldcn.dev/badge/PyTorch-CPU_Inference-ee4c2c.svg?variant=secondary&amp;logo=pytorch"></a>
+  <a href="https://streamlit.io/"><img alt="Streamlit" src="https://shieldcn.dev/badge/Streamlit-Live_App-ff4b4b.svg?variant=secondary&amp;logo=streamlit"></a>
+  <a href="https://www.ecmwf.int/en/forecasts/dataset/ecmwf-seasonal-forecast"><img alt="ECMWF SEAS5" src="https://shieldcn.dev/badge/ECMWF-SEAS5_51m-006699.svg?variant=secondary"></a>
+  <a href="https://hubeau.eaufrance.fr/"><img alt="Hub'Eau and VigiEau" src="https://shieldcn.dev/badge/Hub%27Eau_%2B_VigiEau-Open_APIs-009688.svg?variant=secondary"></a>
+  <a href="LICENSE"><img alt="MIT Core License" src="https://shieldcn.dev/badge/License-MIT_Core-2ea44f.svg?variant=secondary"></a>
 </p>
 
-## About this fork
+> Originally forked from [kacigaya/mistral-hackathon](https://github.com/kacigaya/mistral-hackathon) (base commit `2692f39`, built on 5 December 2026), Chat'eau has evolved into a standalone, zero secret, open hydrological forecasting platform and reproducible multi model benchmark for metropolitan France.
 
-Chat'eau was originally built by four contributors at the Mistral Hackathon on 5 December 2026 in [kacigaya/mistral-hackathon](https://github.com/kacigaya/mistral-hackathon) (base commit `2692f39`). This fork keeps the original Git history intact and focuses strictly on reliability, reproducibility, safety checks, and honest claims rather than new features.
+## Why Chat'eau exists
 
-Later changes in this fork (separate from the hackathon version):
+Operational French low flow forecasting, such as INRAE's `PREMHYCE` and `CIPRHES` platforms, relies on conceptual rainfall runoff models (`GR6J` and `CemaNeige`) calibrated individually on each catchment. That design is physically transparent and trusted, but calibrating and maintaining hundreds of separate basin parameter sets makes scaling to ungauged or newly instrumented stations slow.
 
-* Reproducible clean clone, pinned dependencies, pinned Timestral commit and model revision, and GitHub Actions CI without secrets ([PR #1](https://github.com/GabrielRw/chateau/pull/1)).
-* MIT license for core code with Oudin PET decoupled from the optional GPL 2 benchmark ([PR #2](https://github.com/GabrielRw/chateau/pull/2)).
-* Separation of forecast records, pure rules, ports, fakes, and recommendation workflows, plus a toggle to view forecasts with recommendations switched off ([PR #3](https://github.com/GabrielRw/chateau/pull/3)).
-* Blocking irrigation safety checks with one retry and rejection without saving on a second failure ([PR #4](https://github.com/GabrielRw/chateau/pull/4)).
-* Forecast server fix separating last observed flow from forecast origin and `as_of` weather cutoff, incremental OpenMeteo forecast refresh, and `"Flow only, no rain included."` UI notices ([PR #5](https://github.com/GabrielRw/chateau/pull/5)).
-* Offline 20 case agent evaluation suite comparing the full workflow against a single call baseline ([PR #6](https://github.com/GabrielRw/chateau/pull/6)).
+Chat'eau asks a concrete scientific and engineering question:
 
-## Results and limits
+> Can a single deterministic regional neural model (`Regional LSTM 200` v2, zero per station calibration) alongside foundation model adapters (`Timestral-28M`) and ensembles produce accurate, well calibrated, mass balanced forecasts seamlessly from Day 1 to Day 90 across all 654 `CAMELS-FR` stations, including completely unseen basins?
 
-### Preregistered 30 basin benchmark (archived NWP forecasts)
-
-See [benchmark/multi_basin/results/REPORT.md](benchmark/multi_basin/results/REPORT.md), [summary.json](benchmark/multi_basin/results/summary.json), and [per_station.csv](benchmark/multi_basin/results/per_station.csv) for full committed results across 30 stratified `CAMELS-FR` stations (5 regimes, 6 basins each, train `2012` to `2019`, validation and conformal calibration `2020` to `2021`, held out test `2022-06-01` to `2025-11-30`, 91 non overlapping 14 day windows per basin, **archived OpenMeteo NWP forecasts**).
-
-| Model | Median KGE ↑ | Median NSE ↑ | Median log NSE ↑ | Median MAE ↓ | Median CRPS ↓ | 80% Cov | Peak Timing (d) ↓ | Low KGE ↑ | Wins vs GR6J | Wins vs Assim. GR6J |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `gr6j_cemaneige` (open loop) | 0.510 | 0.379 | 0.400 | 0.903 | 0.903 | 0.00 | 3.08 | -1.855 | baseline | 0/30 |
-| `gr6j_assimilated` | 0.687 | 0.603 | 0.602 | 0.799 | 0.799 | 0.00 | 3.55 | -1.263 | 30/30 | baseline |
-| `timestral_28m_zs` (zero shot) | 0.749 | 0.747 | 0.865 | 0.452 | 0.320 | 0.80 | 2.59 | 0.533 | 21/30 | 18/30 |
-| `timestral_28m_adapted` | 0.771 | 0.769 | 0.891 | 0.435 | 0.307 | 0.77 | 2.45 | **0.633** | 23/30 | 19/30 |
-| `timestral_28m_seq_more_win_no_noise` | 0.823 | 0.808 | 0.905 | 0.405 | 0.274 | 0.75 | 2.49 | 0.598 | 25/30 | 24/30 |
-| `regional_lstm` | 0.827 | 0.821 | 0.904 | 0.374 | 0.266 | 0.77 | **2.35** | 0.496 | 26/30 | 23/30 |
-| `hybrid_gr6j_residual` | 0.833 | 0.756 | 0.878 | 0.488 | 0.318 | 0.74 | 2.59 | 0.279 | 26/30 | 22/30 |
-| `ensemble_3fam_global` | **0.845** | **0.843** | **0.912** | **0.348** | **0.250** | 0.76 | 2.36 | 0.582 | **26/30** | **24/30** |
-
-Key takeaways and honest limits:
-
-* `ensemble_3fam_global` blends `regional_lstm` (`54.7%`), `timestral_28m_seq_more_win_no_noise` (`39.8%`), and `hybrid_gr6j_residual` (`5.5%`) using convex validation pinball weights with split conformal calibration. It leads overall median NWP KGE (`0.845`), NSE (`0.843`), log NSE (`0.912`), MAE (`0.348`), CRPS (`0.250`), and observed weather KGE (`0.901`), beating `regional_lstm` on `19/30` basins and `timestral_28m_zs` on `28/30`, while lifting `mediterranean_dry` from `0.525` to `0.657`. Trade off: `alpine_snow` dropped from `0.847` (`regional_lstm`) to `0.788`.
-* `timestral_28m_seq_more_win_no_noise` (promoted standalone Timestral winner) wins `karst_groundwater` (`0.938`), `oceanic_pluvial` (`0.894`), and observed weather standalone KGE (`0.892`, CRPS `0.250`), beating `regional_lstm` on `17/30` basins.
-* `regional_lstm` wins peak timing (`2.35` d), `alpine_snow` (`0.847`), and `large_mainstem` (`0.866`).
-* `timestral_28m_adapted` wins drought low flow KGE among the 8 promoted models (`0.633`).
-* GR6J still wins on specific basins: open loop `gr6j_cemaneige` beats `timestral_28m_zs` on `9/30` basins, `timestral_28m_adapted` on `7/30`, `regional_lstm` on `4/30`, and `ensemble_3fam_global` on `4/30`.
-* Fairness caveat: GR6J used single point OpenMeteo forcing and Python `maxiter=40` KGE calibration rather than catchment averaged SAFRAN forcing or full `airGR` log NSE optimization; deterministic GR6J outputs have no interval (`coverage_80 = 0.00`).
-
-### Model iteration experiments (PRs #21 to #28)
-
-All ablations ran on the exact same 30 basin `CAMELS-FR` held out split (`2022-06-01` to `2025-11-30`):
-
-| Experiment | PR | NWP KGE ↑ | NWP CRPS ↓ | Low KGE ↑ | Obs KGE ↑ | Key finding and honest trade off |
-|---|---|---:|---:|---:|---:|---|
-| Log flow zero shot ablation | [#21](https://github.com/GabrielRw/chateau/pull/21) | 0.760 | 0.372 | n/a | 0.832 | Beat raw zero shot on `25/30` basins (`0.749` to `0.760`), worse CRPS (`0.320` to `0.372`). |
-| 14 day GRU `TimestralSeqAdapter` (`train28`) | [#22](https://github.com/GabrielRw/chateau/pull/22) | 0.790 | 0.302 | 0.633 | 0.873 | Strong jump over MLP adapter (`0.771`); NWP noise variant hit `0.639` Low KGE. |
-| GR6J physics fusion into `TimestralSeqAdapter` | [#23](https://github.com/GabrielRw/chateau/pull/23) | 0.820 | 0.283 | 0.607 | 0.881 | Beat pure `train28` on `24/30` basins and `regional_lstm` on `17/30`; peak timing rose to `2.75` d. |
-| Scale `TimestralSeqAdapter` to `train14` (3x data) | [#24](https://github.com/GabrielRw/chateau/pull/24) | 0.823 | 0.274 | 0.598 | 0.892 | **Promoted.** Best standalone Timestral; NWP noise hurt once data tripled (`0.819`, CRPS `0.314`). |
-| 3 family convex quantile ensemble | [#25](https://github.com/GabrielRw/chateau/pull/25) | **0.845** | 0.250 | 0.582 | **0.901** | **Promoted.** Global weights beat per regime (`0.843`); `4mod` hit `0.245` CRPS. |
-| Rank 8 LoRA v1 (`256`d, raw rain/temp) | [#26](https://github.com/GabrielRw/chateau/pull/26) | 0.803 | 0.351 | 0.469 | 0.847 | `+0.054` over zero shot and best `alpine_snow` (`0.864`), but high CRPS and short context. |
-| LoRA v1 inside 4 family ensemble | [#27](https://github.com/GabrielRw/chateau/pull/27) | 0.841 | 0.242 | 0.595 | 0.888 | Best log NSE (`0.918`) and tied best NWP CRPS (`0.242`); slightly lower median KGE than `3fam`. |
-| Rank 8 LoRA v2 (`512`d, hydro covariates) | [#28](https://github.com/GabrielRw/chateau/pull/28) | 0.808 | 0.275 | **0.671** | 0.854 | Beat v1 on `19/30`, **best Low KGE across all models (`0.671`)**; inside ensemble hit `0.336` MAE and `0.238` obs CRPS, KGE `0.826`. |
-
-### Earlier hackathon single station figure (upstream PR 17)
-
-For historical reference, [upstream pull request 17](https://github.com/kacigaya/mistral-hackathon/pull/17) reported average absolute errors (MAE, in m³/s, lower is better) over 12 issue dates in 2026 on station `U122401001` using **observed weather**:
-
-| Model | Average error (m³/s) |
-|---|---:|
-| GR6J, the standard hydrological model | 0.84 |
-| Plain Timestral | 0.94 |
-| Chat'eau with storm component | 1.04 |
-
-No result files are committed in this repository for those PR 17 figures.
-* **Map vs stored forecasts**: the map lists 654 French gauging stations, but stored forecasts exist only for stations that have been run.
-* **Separation does not guarantee accuracy**: recommendation code is separated from forecasting (`streamlit_app/copilot/records.py`, `rules.py`, `workflow.py`), but advice still depends on the forecast being right. Uncertainty intervals and missing rain warnings must reach the plan and human reviewer.
-* **Agent evaluation status**: [evals/](evals/README.md) contains 20 fixed offline cases verified against fake LLM outputs only. Live Mistral Large 4 runs comparing the full workflow against a single call baseline await spend approval (estimated ~\$0.1490 combined).
-* **Historical replay**: the captured replay in `streamlit_app/data/samples/replay.json` uses a flow only forecast (`timestral-28m`, no weather input). Recording a new `+meteo` replay awaits live access.
-* **Illustrative barge values**: fluvial draft and tonnage figures are illustrative flow based estimates with no cited hydraulic rating curve.
-* **Offline demo views**: fictional Sample mode, Replay mode, and recommendation views plus Mistral API connections have been removed from the UI. The public demo (`streamlit_app/demo_app.py`) opens full width with no sidebar directly on the real 30 basin `CAMELS-FR` benchmark. Local `streamlit_app/app.py` also includes optional live `ClickHouse` mode.
+Every measurement, ablation, negative result, daily verification ledger, and model checkpoint (`benchmark/multi_basin/artifacts/` stays under `5 MB`) is committed directly in this repository so any hydrologist or engineer can audit, challenge, or reproduce every claim.
 
 ## How it works
 
+### Zero secret daily pipeline (1 to 90 days)
+
+Chat'eau runs completely free on public French and European APIs with zero runtime API keys or cloud databases required. Once per day at `06:15 UTC`, GitHub Actions ([daily-live-forecasts.yml](.github/workflows/daily-live-forecasts.yml)) fetches fresh observations and weather forecasts, runs CPU inference, updates a rolling 45 day verification ledger, and commits compact artifacts read instantly by Streamlit Community Cloud.
+
 ```mermaid
 flowchart LR
-    Sources["CAMELS-FR, Hub'Eau, Open-Meteo, VigiEau"] --> Ingest[Ingest scripts]
-    Ingest --> CH[(ClickHouse)]
-    CH -->|"url() SQL call"| FastAPI["FastAPI + Timestral (CPU)"]
-    FastAPI -->|"p10/p50/p90 & anomalies"| CH
-    CH --> UI["Streamlit + PyDeck"]
-    UI --> Copilot["Fixed workflow + Mistral Large 4"]
-    Copilot -->|"Blocking safety checks"| Review["Human review"]
-    Copilot --> LF["Langfuse traces & evals"]
+    Sources["Hub'Eau v2 + OpenMeteo NWP + Archive + ECMWF SEAS5 (51m) + VigiEau"] --> GHA["GitHub Actions daily run (06:15 UTC)"]
+    GHA --> Live["run_live_forecasts.py (Regional LSTM 200 v2 + GR6J 30)"]
+    GHA --> Verify["live_verification.py (rolling 45d ledger)"]
+    Live --> Artifacts["Committed JSON / GZ artifacts"]
+    Verify --> Artifacts
+    Artifacts --> App["Streamlit app (streamlit_app/demo_app.py)"]
+    App --> Map["PREMHYCE style 654 station map + VigiEau overlay"]
+    App --> Diag["Hydrographs, VCN3/VCN10, Lyne Hollick baseflow, FDC, Reliability"]
 ```
 
-1. Loaders in `ingest/` pull basin metadata and flows from CAMELS-FR, daily flows from Hub'Eau (`QmnJ`), weather and forecasts from Open-Meteo, and active drought decrees from VigiEau into ClickHouse.
-2. ClickHouse SQL queries in `sql/forecast.sql` call `forecast_server/app.py` over `url()` to run Timestral 28M zero shot on CPU and store daily `p10`, `p50`, `p90` quantiles and anomaly scores.
-3. The recommendation copilot runs a **fixed sequence of steps** in which Python code chooses each specialist's tools ([workflow.py](streamlit_app/copilot/workflow.py) and [specialists.py](streamlit_app/copilot/specialists.py)): Planner, Data and Forecast & Anomaly specialists, Critic, Drafter, Final decision, blocking safety checks (one retry, then reject without saving), and advisory Judge.
-4. Saved drafts go to ClickHouse with `status = 'draft'` and require a human reviewer decision before counting as final.
-5. Langfuse traces prompts, tool calls, SQL queries, blocking check outcomes, advisory scores, and reviewer decisions when configured.
+### Seamless Day 1 to Day 90 design
 
-## Stack
+* **Days 1 to 14 (NWP)**: driven by live OpenMeteo deterministic precipitation and temperature forecasts paired with the latest 180 day `Hub'Eau` (`QmnJ`) flow and `OpenMeteo Archive` weather context.
+* **Days 15 to 90 (Seasonal)**: driven by **live ECMWF SEAS5** (51 dynamical ensemble members across 80 French grid cells via the free OpenMeteo Seasonal Forecast API) with automatic offline fallback to our compact 11 year historical climate grid ([esp_climate_grid_11yr.npz](benchmark/multi_basin/artifacts/esp_climate_grid_11yr.npz)).
+* **Uncertainty continuity**: deterministic Day 14 quantile seeding initializes the 51 member autoregressive rollout across Days 15 to 90, eliminating the artificial spread pinch at the NWP to seasonal handoff (`Day 14` to `Day 15` relative spread improved from `0.171` to `0.775`).
+* **Official regulatory context**: active prefectural drought decrees from `VigiEau` are rendered on the map and fade automatically to `opacity=0.25` when the forecast slider passes `+14d` so today's decrees are never confused with seasonal outlooks.
 
-| Layer | Technology | Role |
-|---|---|---|
-| UI and map | Streamlit 1.68, PyDeck, Altair | 654 station France map, drought bulletin, backtest charts, and review form |
-| Flow forecasting | Timestral-28M, PyTorch (CPU), FastAPI, Uvicorn | Zero shot quantile forecasts (`p10`/`p50`/`p90`) and anomaly scores via ClickHouse `url()` |
-| Hydrology and outlooks | `scipy` (Layer D, outlooks, optional GR6J benchmark), Open-Meteo | Forecast covariates, outlooks, and optional rainfall runoff benchmark |
-| Copilot and validation | Mistral Large 4 (`mistral-large-4-0`), `mistral-small-latest`, `jsonschema` | Fixed step recommendation workflow, blocking safety checks, and advisory judge |
-| Storage | ClickHouse (`clickhouse-connect`) | Observations, forecasts, anomalies, weather, restrictions, benchmarks, and decisions |
-| Tracing and evals | Langfuse 5.3 | Traces model calls, tool calls, SQL queries, safety checks, and human decisions |
-| Data sources | CAMELS-FR, Hub'Eau, Open-Meteo, VigiEau | Basin attributes, daily hydrometry, weather forecasts, and drought restrictions |
+### Regional LSTM 200 v2 model design
+
+Implemented in [model/hydro/regional_lstm.py](model/hydro/regional_lstm.py) and [model/hydro/features.py](model/hydro/features.py) (100% MIT licensed):
+
+* **17 static physical catchment attributes** (`STATIC_FEATURE_NAMES_V2`): basin area, elevation, slope, hypsometry IQR (`hypso_iqr_m`), karst fraction, soil, land cover, baseflow index (`bfi`), snow fraction (`snow_frac`), dam influence (`dam_influence`), `log_q_mean_train`, `q20_ratio`, and `specific_runoff_mm`.
+* **Physical dynamic forcing**: 180 day lookback of river flow, precipitation, air temperature, Oudin potential evapotranspiration (`PET`), and a 5 band degree day snowpack and snowmelt model.
+* **Training protocol**: trained deterministically across 200 stratified `CAMELS-FR` basins ([train_regional_200.py](benchmark/multi_basin/train_regional_200.py)), checkpoint size `1.7 MB` ([regional_lstm_200.pt](benchmark/multi_basin/artifacts/regional_lstm_200.pt)), **zero per station calibration**.
+* **Loss function**: pinball quantile loss (`p10`, `p50`, `p90`) combined with a global linear water mass balance penalty (`bias_weight=0.15`), keeping unseen basin median flow bias near `1.010`.
+* **Hydrological diagnostics**: includes a MIT clean 3 pass `lyne_hollick_baseflow` filter ([model/hydro/features.py](model/hydro/features.py)), `VCN3` and `VCN10` regulatory low flow strips, `KGE(sqrt(Q))`, Flow Duration Curves (FDC), Brier Skill Scores (BSS), and reliability diagrams.
+
+## Verified benchmarks and measurement files
+
+All committed measurements live inside [benchmark/multi_basin/results/](benchmark/multi_basin/results/) alongside the reproducible scripts in [benchmark/multi_basin/](benchmark/multi_basin/).
+
+### A. Preregistered 30 basin 14 day benchmark (9 models, archived NWP)
+
+Evaluated across 30 stratified `CAMELS-FR` stations (5 hydrological regimes, 6 basins each): train `2012` to `2019`, validation and conformal calibration `2020` to `2021`, held out test `2022-06-01` to `2025-11-30` (91 non overlapping 14 day windows per basin using **archived OpenMeteo NWP forecasts**).
+
+Measurement files: [REPORT.md](benchmark/multi_basin/results/REPORT.md) · [summary.json](benchmark/multi_basin/results/summary.json) · [per_station.csv](benchmark/multi_basin/results/per_station.csv) · [backtest_hydrographs.csv.gz](benchmark/multi_basin/results/backtest_hydrographs.csv.gz) · [regional_lstm_200_eval.json](benchmark/multi_basin/results/regional_lstm_200_eval.json) · [hydro_diagnostics.json](benchmark/multi_basin/results/hydro_diagnostics.json) · Scripts: [run_benchmark.py](benchmark/multi_basin/run_benchmark.py) · [promote_regional_200.py](benchmark/multi_basin/promote_regional_200.py)
+
+| Model | NWP KGE ↑ | KGE(sqrt) ↑ | NSE ↑ | log NSE ↑ | MAE ↓ | CRPS ↓ | 80% Cov | Peak (d) ↓ | Low KGE ↑ | High KGE ↑ | Obs KGE ↑ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `gr6j_cemaneige` (open loop) | 0.510 | 0.603 | 0.379 | 0.400 | 0.903 | 0.903 | 0.0% | 3.08 | -1.855 | 0.237 | 0.506 |
+| `gr6j_assimilated` | 0.687 | 0.728 | 0.603 | 0.602 | 0.799 | 0.799 | 0.0% | 3.55 | -1.263 | 0.313 | 0.689 |
+| `timestral_28m_zs` (zero shot) | 0.749 | n/a | 0.747 | 0.865 | 0.452 | 0.320 | 80.3% | 2.59 | 0.533 | 0.349 | 0.806 |
+| `timestral_28m_adapted` | 0.771 | n/a | 0.769 | 0.891 | 0.435 | 0.307 | 77.2% | 2.45 | **0.633** | 0.400 | 0.875 |
+| `timestral_28m_seq_more_win_no_noise` | 0.823 | 0.885 | 0.808 | 0.905 | 0.405 | 0.274 | 75.1% | 2.49 | 0.598 | 0.491 | 0.892 |
+| `regional_lstm` (30 basins) | 0.827 | 0.886 | 0.821 | 0.904 | 0.374 | 0.266 | 76.7% | **2.35** | 0.496 | 0.478 | 0.865 |
+| `hybrid_gr6j_residual` | 0.833 | 0.843 | 0.756 | 0.878 | 0.488 | 0.318 | 74.3% | 2.59 | 0.279 | 0.436 | 0.837 |
+| `ensemble_3fam_global` | 0.845 | 0.889 | **0.843** | **0.912** | **0.348** | **0.250** | 76.0% | 2.36 | 0.582 | **0.521** | **0.901** |
+| **`regional_lstm_200` (v2, zero cal.)** | **0.867** | **0.910** | 0.819 | 0.905 | 0.367 | 0.259 | **80.3%** | 2.47 | 0.490 | 0.520 | 0.896 |
+
+**Honest methodological caveats and where GR6J still wins:**
+
+* `GR6J` ran with single point OpenMeteo forcing and Python `maxiter=40` KGE calibration rather than catchment averaged SAFRAN forcing or full `airGR` log NSE optimization; deterministic GR6J outputs have no uncertainty interval (`80% Cov = 0.0%`).
+* Open loop `gr6j_cemaneige` still beats `timestral_28m_zs` on `9/30` basins, `timestral_28m_adapted` on `7/30`, `regional_lstm` on `4/30`, and `ensemble_3fam_global` on `4/30`.
+* `regional_lstm_200` leads overall NWP KGE (`0.867`), `KGE(sqrt)` (`0.910`), and exact nominal coverage (`80.3%`), whereas `ensemble_3fam_global` remains strongest on NSE (`0.843`), log NSE (`0.912`), MAE (`0.348`), CRPS (`0.250`), Low KGE (`0.582`), and observed weather KGE (`0.901`).
+
+### B. Spatial zero shot validation on 40 unseen basins (PUB, 2022 to 2025)
+
+None of these 40 `CAMELS-FR` catchments (`14` alpine snow, `13` karst groundwater, `13` oceanic pluvial; `3` dam influenced) appeared in training. Evaluated over `91` issue dates (`2022-06-01` to `2025-11-30`) with exact coordinate observed weather.
+
+Measurement file: [zero_shot_pub_eval.json](benchmark/multi_basin/results/zero_shot_pub_eval.json) · Scripts: [eval_zero_shot_pub.py](benchmark/multi_basin/eval_zero_shot_pub.py) · [train_regional_200.py](benchmark/multi_basin/train_regional_200.py)
+
+| Model (unseen PUB 40) | KGE ↑ | NSE ↑ | log NSE ↑ | Low KGE ↑ | High KGE ↑ | CRPS ↓ | 80% Cov | Median bias ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `regional_lstm_30` (v1) | 0.658 | 0.617 | 0.876 | 0.168 | 0.230 | 0.399 | 48.5% | n/a |
+| **`regional_lstm_200` (v2)** | **0.824** | **0.744** | **0.905** | **0.450** | **0.474** | **0.315** | **79.3%** | **1.010** |
+| Gain (v2 minus v1) | `+0.166` | `+0.127` | `+0.029` | `+0.282` | `+0.244` | `-0.084` | `+30.8 pp` | near ideal `1.0` |
+
+**Summer 2022 and 2023 `Crise (Q05)` drought hit rates on unseen PUB 40:**
+
+| Lead time | Precision | Recall | F1 | CSI |
+|---|---:|---:|---:|---:|
+| `+1d` | 0.945 | 0.871 | 0.907 | 0.829 |
+| `+7d` | 0.771 | 0.759 | 0.765 | 0.620 |
+| `+14d` | 0.846 | 0.708 | 0.771 | 0.627 |
+
+**Mass balance ablation note:** reducing `bias_weight` from `0.15` to `0.07` dropped unseen PUB `KGE` from `0.824` to `0.797` and unseen `Low KGE` from `0.450` to `0.348`, so `bias_weight=0.15` was retained.
+
+### C. 90 day seasonal forecasting skill (30 basins × 12 quarterly issues, 2022 to 2025)
+
+Evaluated with `regional_lstm_200.pt` over 12 quarterly issue dates (`2022-06-01` to `2025-03-01`) using an 11 year historical Ensemble Streamflow Prediction (`ESP`, years `2011` to `2021`) climate grid. Live daily runs upgrade Days 15 to 90 to **51 member ECMWF SEAS5** forecasts with automatic fallback to `ESP`.
+
+Measurement files: [seasonal_90d_eval.json](benchmark/multi_basin/results/seasonal_90d_eval.json) · [backtest_seasonal_90d.json.gz](benchmark/multi_basin/results/backtest_seasonal_90d.json.gz) · [live_forecasts_90d.json.gz](benchmark/multi_basin/results/live_forecasts_90d.json.gz) · Scripts: [seasonal_90d.py](benchmark/multi_basin/seasonal_90d.py) · [eval_seasonal_90d.py](benchmark/multi_basin/eval_seasonal_90d.py) · [build_esp_climate_grid.py](benchmark/multi_basin/build_esp_climate_grid.py)
+
+| Lead bucket | ESP KGE ↑ | Clim. KGE ↑ | ESP MAE ↓ | Clim. MAE ↓ | ESP CRPS ↓ | CRPSS vs clim. ↑ | 80% Cov |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Overall (1 to 90d)** | **0.529** | 0.311 | **0.781** | 1.329 | **0.571** | **+0.372** | 63.0% |
+| `1 to 14d` | 0.859 | 0.328 | 0.604 | 1.553 | 0.377 | +0.684 | 79.8% |
+| `15 to 30d` | 0.626 | 0.434 | 0.652 | 1.184 | 0.487 | +0.394 | 60.7% |
+| `31 to 60d` | 0.337 | 0.215 | 0.754 | 1.022 | 0.554 | +0.227 | 62.5% |
+| `61 to 90d` | 0.427 | 0.333 | 0.754 | 1.094 | 0.602 | +0.281 | 56.9% |
+
+**Honest seasonal caveat:** deterministic Day 14 quantile seeding eliminated the Day 15 uncertainty pinch (`15 to 30d` coverage jumped from `35.2%` to `60.7%`, overall `CRPSS` from `+0.348` to `+0.372`), yet autoregressive drift still leaves 80% intervals mildly underdispersive (`57%` to `63%`) past Day 15 compared to the nominal `80%` target.
+
+### D. Hydrological diagnostics: drought BSS and climate contrast stress test
+
+Measurement files: [hydro_diagnostics.json](benchmark/multi_basin/results/hydro_diagnostics.json) · [live_verification_ledger.json.gz](benchmark/multi_basin/results/live_verification_ledger.json.gz) · Scripts: [compute_diagnostics.py](benchmark/multi_basin/compute_diagnostics.py) · [live_verification.py](benchmark/multi_basin/live_verification.py)
+
+**Drought probability Brier Skill Score (BSS, `Crise Q05`, 2022 to 2025, positive beats climatology):**
+
+| Evaluation set | `+1d` BSS | `+7d` BSS | `+14d` BSS |
+|---|---:|---:|---:|
+| 30 benchmark stations (archived NWP) | **+0.832** | **+0.697** | **+0.585** |
+| 40 unseen PUB stations (observed weather) | **+0.839** | **+0.617** | **+0.583** |
+
+**Climate contrast stress test (2022 Extreme Drought vs 2024 Wet Year):**
+
+| Model | Summer 2022 Drought KGE | Summer 2022 KGE(sqrt) | Summer 2022 MAE (m³/s) | Wet 2024 KGE | Wet 2024 KGE(sqrt) | Wet 2024 MAE (m³/s) |
+|---|---:|---:|---:|---:|---:|---:|
+| `regional_lstm_200` | **0.733** | **0.786** | **0.112** | **0.799** | **0.900** | 0.459 |
+| `ensemble_3fam_global` | n/a | n/a | n/a | 0.762 | 0.818 | **0.333** |
+| `gr6j_assimilated` | n/a | n/a | n/a | 0.464 | 0.666 | 0.814 |
+| `gr6j_cemaneige` | n/a | n/a | n/a | 0.233 | 0.488 | 0.888 |
+
+(Only `regional_lstm_200` has archived Summer 2022 windows included in the `hydro_diagnostics.json` stress test slice; `n/a` marks models without precomputed Summer 2022 daily traces in that file.)
+
+### E. Complete experiment and ablation catalog
+
+Every iteration below was evaluated on the same `CAMELS-FR` `2022-06-01` to `2025-11-30` test split with committed JSON outputs:
+
+| Experiment | PR | Result file | Script | Key takeaway and trade off |
+|---|---|---|---|---|
+| Log flow zero shot ablation | [#21](https://github.com/GabrielRw/chateau/pull/21) | [timestral_ablation.json](benchmark/multi_basin/results/timestral_ablation.json) | [ablate_timestral.py](benchmark/multi_basin/ablate_timestral.py) | Beat raw zero shot on `25/30` basins (`0.749` to `0.760` KGE), worse CRPS (`0.320` to `0.372`). |
+| 14d GRU `TimestralSeqAdapter` (`train28`) | [#22](https://github.com/GabrielRw/chateau/pull/22) | [timestral_seq_adapter.json](benchmark/multi_basin/results/timestral_seq_adapter.json) | [eval_seq_adapter.py](benchmark/multi_basin/eval_seq_adapter.py) | Large jump over MLP adapter (`0.771` to `0.790` KGE); NWP noise variant hit `0.639` Low KGE. |
+| GR6J physics fusion into seq adapter | [#23](https://github.com/GabrielRw/chateau/pull/23) | [exp1_gr6j_fusion.json](benchmark/multi_basin/results/exp1_gr6j_fusion.json) | [eval_exp1_gr6j_fusion.py](benchmark/multi_basin/eval_exp1_gr6j_fusion.py) | Beat pure `train28` on `24/30` basins (`0.820` KGE); peak timing rose to `2.75` d. |
+| Scale `TimestralSeqAdapter` to `train14` (3x data) | [#24](https://github.com/GabrielRw/chateau/pull/24) | [exp2_more_windows.json](benchmark/multi_basin/results/exp2_more_windows.json) | [eval_exp2_more_windows.py](benchmark/multi_basin/eval_exp2_more_windows.py) | **Promoted.** Best standalone Timestral (`0.823` NWP KGE, `0.892` Obs KGE). |
+| 3 family convex quantile ensemble | [#25](https://github.com/GabrielRw/chateau/pull/25) | [exp3_ensemble.json](benchmark/multi_basin/results/exp3_ensemble.json) | [eval_exp3_ensemble.py](benchmark/multi_basin/eval_exp3_ensemble.py) | **Promoted.** `0.845` NWP KGE, `0.250` CRPS, `0.901` Obs KGE (global beat per regime `0.843`). |
+| Rank 8 LoRA v1 (`256`d context) | [#26](https://github.com/GabrielRw/chateau/pull/26) | [exp4_timestral_lora.json](benchmark/multi_basin/results/exp4_timestral_lora.json) | [eval_exp4_lora.py](benchmark/multi_basin/eval_exp4_lora.py) | `+0.054` over zero shot (`0.803` KGE), strong `alpine_snow` (`0.864`), high CRPS (`0.351`). |
+| LoRA v1 in 4 family ensemble | [#27](https://github.com/GabrielRw/chateau/pull/27) | [exp3_ensemble_with_lora.json](benchmark/multi_basin/results/exp3_ensemble_with_lora.json) | [eval_exp3_with_lora.py](benchmark/multi_basin/eval_exp3_with_lora.py) | Best log NSE (`0.918`) and NWP CRPS (`0.242`); slightly lower median KGE (`0.841`). |
+| Rank 8 LoRA v2 (`512`d, hydro covariates) | [#28](https://github.com/GabrielRw/chateau/pull/28) | [exp4_timestral_lora_v2.json](benchmark/multi_basin/results/exp4_timestral_lora_v2.json) | [eval_exp4_lora_v2.py](benchmark/multi_basin/eval_exp4_lora_v2.py) | **Best Low KGE (`0.671`)** across all tested models; `0.808` NWP KGE. |
+| 654 station PREMHYCE map + live Hub'Eau/VigiEau | [#34 to #45](https://github.com/GabrielRw/chateau/pulls?q=is%3Apr+is%3Amerged) | [live_forecasts_latest.json](benchmark/multi_basin/results/live_forecasts_latest.json) · [vigieau_zones_latest.geojson.gz](benchmark/multi_basin/results/vigieau_zones_latest.geojson.gz) | [run_live_forecasts.py](benchmark/multi_basin/run_live_forecasts.py) · [vigieau_zones.py](benchmark/multi_basin/vigieau_zones.py) | Daily CPU workflow covering all 654 stations and official VigiEau alert polygons. |
+| `Regional LSTM 200` v2 + 17 V2 features + PUB 40 | [#46](https://github.com/GabrielRw/chateau/pull/46) | [regional_lstm_200_eval.json](benchmark/multi_basin/results/regional_lstm_200_eval.json) · [zero_shot_pub_eval.json](benchmark/multi_basin/results/zero_shot_pub_eval.json) | [train_regional_200.py](benchmark/multi_basin/train_regional_200.py) · [eval_zero_shot_pub.py](benchmark/multi_basin/eval_zero_shot_pub.py) | **Promoted.** `0.867` NWP KGE on 30 basins, `+0.166` KGE jump on 40 unseen PUB basins (`0.824`). |
+| 90d ESP + live 51 member ECMWF SEAS5 + Day 14 seeding | [#47 to #53](https://github.com/GabrielRw/chateau/pulls?q=is%3Apr+is%3Amerged) | [seasonal_90d_eval.json](benchmark/multi_basin/results/seasonal_90d_eval.json) · [backtest_seasonal_90d.json.gz](benchmark/multi_basin/results/backtest_seasonal_90d.json.gz) | [seasonal_90d.py](benchmark/multi_basin/seasonal_90d.py) · [eval_seasonal_90d.py](benchmark/multi_basin/eval_seasonal_90d.py) | `CRPSS = +0.372` over climatology; eliminated Day 15 spread pinch; added 90d backtest replay. |
+| VigiEau auto fade + FDC + BSS + VCN3/VCN10 + Lyne Hollick | [#54 to #56](https://github.com/GabrielRw/chateau/pulls?q=is%3Apr+is%3Amerged) | [hydro_diagnostics.json](benchmark/multi_basin/results/hydro_diagnostics.json) · [live_verification_ledger.json.gz](benchmark/multi_basin/results/live_verification_ledger.json.gz) | [compute_diagnostics.py](benchmark/multi_basin/compute_diagnostics.py) · [live_verification.py](benchmark/multi_basin/live_verification.py) | Added INRAE style diagnostics, rolling 45d live verification, and climate contrast stress test. |
+
+## Data sources and public APIs
+
+| Source | Endpoint or reference | Role in Chat'eau | Update cadence |
+|---|---|---|---|
+| **CAMELS-FR** | INRAE / Recherche Data Gouv (`Delaigue et al., 2025`) | 654 French gauging stations, static catchment attributes, historical hydroclimatic benchmark series | Static dataset |
+| **Hub'Eau Hydrométrie v2** | https://hubeau.eaufrance.fr/api/v2/hydrometrie/obs_elab | Observed daily river flows (`QmnJ`) for live context and rolling verification | Daily |
+| **OpenMeteo Forecast API** | https://api.open-meteo.com/v1/forecast | Live 14 day deterministic precipitation and temperature NWP forecasts | Daily |
+| **OpenMeteo Archive API** | https://archive-api.open-meteo.com/v1/archive | 180 day past weather context and historical benchmark forcing | Daily / static |
+| **OpenMeteo Seasonal API** | https://seasonal-api.open-meteo.com/v1/seasonal | Live 51 member `ECMWF SEAS5` seasonal weather ensembles for Days 15 to 90 | Daily |
+| **VigiEau API** | https://api.vigieau.beta.gouv.fr/ | Official French prefectural drought restriction zones (`Vigilance` to `Crise`) | Daily |
+
+## Scientific references
+
+1. Delaigue, O., Guimarães, G. M., Brigode, P., Génot, B., Perrin, C., Soubeyroux, J. M., Janet, B., Addor, N., and Andréassian, V. (2025). *CAMELS-FR: a large sample hydroclimatic dataset for France to explore hydrological diversity and support model benchmarking*. Earth System Science Data (ESSD).
+2. Tilmant, F., et al. (2023). *PREMHYCE / CIPRHES: plateformes opérationnelles de prévision des étiages en France*. Sciences Eaux & Territoires, INRAE.
+3. Guimarães, G. M., Ramos, M. H., and Pechlivanidis, I. (2026). *Evaluating baseflow separation and spell transition dynamics across French catchments*. Hydrology and Earth System Sciences (HESS).
+4. Thirel, G., Martin, E., Mahfouf, J. F., Massart, S., Ricci, S., and Habets, F. (2010). *A past discharges assimilation system for ensemble streamflow forecasts over France*. Hydrology and Earth System Sciences (HESS).
+5. Bourgin, F., Ramos, M. H., Thirel, G., and Andréassian, V. (2014). *Investigating the challenges of multi model ensemble streamflow forecasting*. Journal of Hydrology.
 
 ## Quickstart
 
-The `Benchmark` view works with no `.env`, API keys, or ClickHouse access (no sidebar, no Mistral API calls).
+The public app runs immediately with no `.env` file, API keys, or ClickHouse access:
 
 ```sh
 uv venv --python 3.12
 uv pip install --python .venv/bin/python -r streamlit_app/requirements.txt
-.venv/bin/python -m streamlit run streamlit_app/app.py
+.venv/bin/python -m streamlit run streamlit_app/demo_app.py
 ```
 
-Open `http://127.0.0.1:8501` and pick **Benchmark** or **ClickHouse** under **Data source** (or launch `streamlit_app/demo_app.py` for the full width Benchmark demo with no sidebar).
+Open `http://127.0.0.1:8501` to browse the 654 station map, live 1 to 90 day forecasts, VigiEau polygons, 9 model backtest explorer, PUB validation tables, and hydrological diagnostics.
 
-For ClickHouse mode and local Timestral inference (SciPy is included in `requirements.txt`):
-
-1. Copy `.env.example` to `.env` and fill `CLICKHOUSE_HOST`, `CLICKHOUSE_PASSWORD`, `MISTRAL_API_KEY`, and optionally `LANGFUSE_*` and `COPILOT_REVIEWER*`.
-2. Install root dependencies and start the FastAPI forecast server:
-
-   ```sh
-   uv pip install --python .venv/bin/python -r requirements.txt
-   .venv/bin/hf download mistralai/Timestral-28M config.json model.safetensors --revision 49b26409ac87b5935539a5d8ffe7f397b720db47 --local-dir models/Timestral-28M
-   .venv/bin/uvicorn forecast_server.app:app --env-file .env --host 127.0.0.1 --port 8000
-   ```
-
-3. Follow the [ClickHouse and tunnel setup](AGENTS.md#timestral-28m-and-clickhouse).
-
-Run the full test suite and offline evaluation harness:
+To run the full test suite (`122` tests plus subtests):
 
 ```sh
 uv pip install --python .venv/bin/python -r requirements.txt pytest==9.2.0
-.venv/bin/python -m pytest tests -v
-.venv/bin/python -m evals.runner --mode offline
+.venv/bin/python -m pytest -q
 ```
 
-## Licence
+To refresh daily live forecasts and verification ledger locally (same commands executed by [.github/workflows/daily-live-forecasts.yml](.github/workflows/daily-live-forecasts.yml)):
 
-Core repository code is licensed under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the optional GPL 2 benchmark (`benchmark/gr6j_cemaneige.py`), Apache 2.0 `mistralai/timestral`, and Mistral AI's Modified MIT licence for `Timestral-28M` model weights.
+```sh
+.venv/bin/python -m benchmark.multi_basin.run_live_forecasts
+.venv/bin/python -m benchmark.multi_basin.live_verification
+```
 
 ## Project layout
 
 ```text
-streamlit_app/   Streamlit UI, France map, views, sample data, and recommendation workflow
-forecast_server/ FastAPI service running Timestral CPU inference for ClickHouse url()
-model/           Oudin PET, Layer D storm head, evaluation scripts, and 14d/90d outlooks
-ingest/          Loaders for CAMELS-FR, Hub'Eau, Open-Meteo, NWP, and VigiEau
-benchmark/       Optional GR6J-CemaNeige rainfall-runoff benchmark (GPL 2, airGR port)
-evals/           Fixed 20 case offline agent evaluation suite and single call baseline
-sql/             ClickHouse table schemas and Timestral SQL inference queries
-tests/           Unit, boundary, safety check, eval, and Streamlit tests
+model/hydro/                MIT core: Regional LSTM 200 v2, 17 static features, snowpack, Oudin PET, Lyne Hollick baseflow, Timestral adapters
+benchmark/multi_basin/      Reproducible 30 basin benchmark, 40 basin PUB validation, 90d ESP/SEAS5 engine, diagnostics, live runner
+benchmark/multi_basin/results/   Committed JSON/CSV/GZ measurements, live forecasts, VigiEau GeoJSON, and verification ledger
+benchmark/multi_basin/artifacts/ Compact model weights and climate grids (< 5 MB total)
+streamlit_app/              Public Streamlit demo (demo_app.py), PREMHYCE style PyDeck map, Altair hydrographs, and diagnostics views
+.github/workflows/          CI test suite (tests.yml) and scheduled 06:15 UTC daily forecast refresh (daily-live-forecasts.yml)
+tests/                      Unit, boundary, data hygiene, UI regression, and hydrological diagnostic tests
 ```
+
+## License separation
+
+Core repository code (`model/hydro/`, `streamlit_app/`, `benchmark/multi_basin/`, `tests/`) is licensed under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the optional GPL 2 benchmark ([benchmark/gr6j_cemaneige.py](benchmark/gr6j_cemaneige.py)), Apache 2.0 `mistralai/timestral`, and Mistral AI's Modified MIT license for `Timestral-28M` weights.
+
+## Origin and legacy optional stack
+
+The original 5 December 2026 Mistral Hackathon prototype also included an optional `ClickHouse` Cloud storage layer, a `FastAPI` server running `Timestral-28M` via ClickHouse `url()`, and a human reviewed recommendation copilot (`Mistral Large 4` and `Langfuse`, with a 20 case offline evaluation harness documented in [evals/README.md](evals/README.md)). Those modules remain preserved under `forecast_server/`, `ingest/`, `sql/`, and `evals/` for reference and local experimentation (see [AGENTS.md](AGENTS.md) and [docs/DEMO_HOSTING.md](docs/DEMO_HOSTING.md)), but they are completely decoupled from the live public app and daily forecast pipeline.

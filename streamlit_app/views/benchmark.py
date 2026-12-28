@@ -42,8 +42,8 @@ MODEL_LABELS = {
 }
 
 MODEL_COLORS = {
-    "GR6J CemaNeige": "#94A3B8",
-    "GR6J assim.": "#64748B",
+    "GR6J CemaNeige": "#E2E8F0",
+    "GR6J assim.": "#FB7185",
     "Timestral ZS": "#38BDF8",
     "Timestral adapt.": "#0284C7",
     "Timestral Seq": "#06B6D4",
@@ -736,7 +736,7 @@ def _render_station_hydrograph(
     if st.session_state.get("benchmark_hydrograph_lead") not in lead_options:
         st.session_state["benchmark_hydrograph_lead"] = lead_options[0]
 
-    col_window, col_lead = st.columns(2)
+    col_window, col_lead, col_scale = st.columns([1.2, 1.2, 0.8])
     chosen_window = (
         col_window.selectbox(
             "Forecast window",
@@ -753,6 +753,16 @@ def _render_station_hydrograph(
         )
         or lead_options[0]
     )
+    y_scale_label = (
+        col_scale.segmented_control(
+            "Y scale",
+            ["Linear", "Log"],
+            default="Linear",
+            key="benchmark_hydrograph_yscale",
+        )
+        or "Linear"
+    )
+    use_log = y_scale_label == "Log"
 
     r1c1, r1c2, r1c3, r1c4, r1c5 = st.columns(5)
     show_obs = r1c1.checkbox("Observed", value=True, key="hydro_show_observed")
@@ -821,101 +831,134 @@ def _render_station_hydrograph(
         return
 
     obs_label = "Observed"
-    band_model = (
-        next((m for m in PROBABILISTIC_PRIORITY if m in selected_models), None)
+    band_models = (
+        [m for m in selected_models if m in PROBABILISTIC_PRIORITY]
         if show_band
-        else None
+        else []
     )
-    band_label = f"{MODEL_LABELS[band_model]} band" if band_model else None
+    band_labels = [f"{MODEL_LABELS[m]} band" for m in band_models]
 
     line_domain: list[str] = []
     line_colors: list[str] = []
     dash_patterns: list[list[int]] = []
     if show_obs:
         line_domain.append(obs_label)
-        line_colors.append("#0E7490")
+        line_colors.append("#22D3EE")
         dash_patterns.append([1, 0])
     for m in selected_models:
         label = MODEL_LABELS[m]
         line_domain.append(label)
         line_colors.append(MODEL_COLORS[label])
-        dash_patterns.append([2, 3] if m in DETERMINISTIC_MODELS else [6, 3])
+        if m == "gr6j_cemaneige":
+            dash_patterns.append([2, 3])
+        elif m == "gr6j_assimilated":
+            dash_patterns.append([8, 3])
+        else:
+            dash_patterns.append([1, 0] if m == "ensemble_3fam_global" else [6, 3])
 
     color_domain = list(line_domain)
     color_range = list(line_colors)
-    if band_model and band_label:
-        color_domain.append(band_label)
-        color_range.append(MODEL_COLORS[MODEL_LABELS[band_model]])
+    for m, blabel in zip(band_models, band_labels):
+        color_domain.append(blabel)
+        color_range.append(MODEL_COLORS[MODEL_LABELS[m]])
+
+    def _safe_flow(v: float) -> float:
+        return max(float(v), 1e-3) if use_log else float(v)
 
     band_values: list[dict[str, Any]] = []
-    if band_model and band_label:
-        p10_col = f"{band_model}_p10"
-        p90_col = f"{band_model}_p90"
+    band_edge_rows: list[dict[str, Any]] = []
+    for m, blabel in zip(band_models, band_labels):
+        p10_col = f"{m}_p10"
+        p90_col = f"{m}_p90"
         for _, r in view_df.iterrows():
             if pd.notna(r[p10_col]) and pd.notna(r[p90_col]):
+                td = str(r["target_date"])
+                v10 = _safe_flow(float(r[p10_col]))
+                v90 = _safe_flow(float(r[p90_col]))
                 band_values.append(
                     {
-                        "target_date": str(r["target_date"]),
-                        "p10": float(r[p10_col]),
-                        "p90": float(r[p90_col]),
-                        "series": band_label,
+                        "target_date": td,
+                        "p10": v10,
+                        "p90": v90,
+                        "series": blabel,
                     }
                 )
+                band_edge_rows.append({"target_date": td, "flow": v10, "series": blabel, "edge": "p10"})
+                band_edge_rows.append({"target_date": td, "flow": v90, "series": blabel, "edge": "p90"})
 
     line_rows: list[dict[str, Any]] = []
     for _, r in view_df.iterrows():
         td = str(r["target_date"])
         if show_obs and pd.notna(r["observed"]):
-            line_rows.append({"target_date": td, "flow": float(r["observed"]), "series": obs_label})
+            line_rows.append({"target_date": td, "flow": _safe_flow(float(r["observed"])), "series": obs_label})
         for m in selected_models:
             col = f"{m}_p50"
             if col in view_df.columns and pd.notna(r[col]):
-                line_rows.append({"target_date": td, "flow": float(r[col]), "series": MODEL_LABELS[m]})
+                line_rows.append({"target_date": td, "flow": _safe_flow(float(r[col])), "series": MODEL_LABELS[m]})
 
     if not band_values and not line_rows:
         st.info("No forecast values are available for the selected curves and window.")
         return
 
     brush = alt.selection_interval(encodings=["x"], name="hydro_zoom")
-    date_format = "%b %d" if chosen_window != all_label else "%b %Y"
+    overview_date_format = "%b %d" if chosen_window != all_label else "%b %Y"
     detail_date_enc = alt.X(
         "target_date:T",
         title=None,
         scale=alt.Scale(domain=brush),
-        axis=alt.Axis(format=date_format, tickCount=6),
+        axis=alt.Axis(tickCount=7),
     )
     overview_date_enc = alt.X(
         "target_date:T",
         title="Drag to zoom period (double click to reset)",
         scale=alt.Scale(type="utc"),
-        axis=alt.Axis(format=date_format, tickCount=6),
+        axis=alt.Axis(format=overview_date_format, tickCount=6),
     )
-    flow_title = "River flow (m³/s)"
+    flow_title = "River flow (m³/s, log)" if use_log else "River flow (m³/s)"
+    y_scale = alt.Scale(type="log", zero=False) if use_log else alt.Scale(zero=False)
     color_enc = alt.Color(
         "series:N",
         scale=alt.Scale(domain=color_domain, range=color_range),
         legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
     )
 
+    band_opacity = 0.28 if len(band_models) == 1 else 0.18
     layers: list[alt.Chart] = []
     if band_values:
         layers.append(
             alt.Chart(alt.Data(values=band_values))
-            .mark_area(opacity=0.22, clip=True)
+            .transform_filter(brush)
+            .mark_area(opacity=band_opacity, clip=True)
             .encode(
                 x=detail_date_enc,
-                y=alt.Y("p10:Q", title=flow_title, scale=alt.Scale(zero=False)),
+                y=alt.Y("p10:Q", title=flow_title, scale=y_scale),
                 y2="p90:Q",
                 color=color_enc,
+            )
+        )
+        layers.append(
+            alt.Chart(alt.Data(values=band_edge_rows))
+            .transform_filter(brush)
+            .mark_line(strokeWidth=1.0, opacity=0.75, strokeDash=[3, 2], clip=True)
+            .encode(
+                x=detail_date_enc,
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
+                color=alt.Color(
+                    "series:N",
+                    scale=alt.Scale(domain=color_domain, range=color_range),
+                    legend=None,
+                ),
+                detail="edge:N",
             )
         )
     if line_rows:
         layers.append(
             alt.Chart(alt.Data(values=line_rows))
-            .mark_line(strokeWidth=2.2, clip=True)
+            .transform_filter(brush)
+            .mark_line(strokeWidth=2.3, clip=True)
             .encode(
                 x=detail_date_enc,
-                y=alt.Y("flow:Q", title=flow_title, scale=alt.Scale(zero=False)),
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
                 color=color_enc,
                 strokeDash=alt.StrokeDash(
                     "series:N",
@@ -932,16 +975,16 @@ def _render_station_hydrograph(
 
     if show_q20 and q20_val is not None:
         layers.append(
-            alt.Chart(alt.Data(values=[{"q20": float(q20_val)}]))
-            .mark_rule(color="#EF4444", strokeDash=[4, 4], strokeWidth=1.5)
+            alt.Chart(alt.Data(values=[{"q20": _safe_flow(float(q20_val))}]))
+            .mark_rule(color="#EF4444", strokeDash=[4, 4], strokeWidth=1.6)
             .encode(
-                y=alt.Y("q20:Q", title=flow_title, scale=alt.Scale(zero=False)),
+                y=alt.Y("q20:Q", title=flow_title, scale=y_scale),
                 tooltip=[alt.Tooltip("q20:Q", title="Q20 threshold (m³/s)", format=".2f")],
             )
         )
 
     detail_chart = (layers[0] if len(layers) == 1 else alt.layer(*layers)).properties(
-        width="container", height=300
+        width="container", height=320
     )
     if line_rows:
         overview_chart = (
@@ -952,7 +995,7 @@ def _render_station_hydrograph(
                 y=alt.Y(
                     "flow:Q",
                     title=None,
-                    scale=alt.Scale(zero=False),
+                    scale=y_scale,
                     axis=alt.Axis(labels=False, ticks=False, grid=False),
                 ),
                 color=alt.Color(
@@ -976,7 +1019,7 @@ def _render_station_hydrograph(
                 y=alt.Y(
                     "p10:Q",
                     title=None,
-                    scale=alt.Scale(zero=False),
+                    scale=y_scale,
                     axis=alt.Axis(labels=False, ticks=False, grid=False),
                 ),
                 y2="p90:Q",
@@ -994,7 +1037,9 @@ def _render_station_hydrograph(
         )
 
     st.altair_chart(chart, width="stretch")
-    st.caption("Drag across the mini timeline below the chart to zoom into any period; double click it to reset.")
+    st.caption(
+        "Drag across the mini timeline below the chart to zoom both X and Y axes; double click it to reset."
+    )
 
     metric_parts: list[str] = []
     for m in selected_models:
@@ -1037,8 +1082,9 @@ def _render_station_hydrograph(
                 alert_parts.append(f"{MODEL_LABELS[m]}: POD **{pod:.0%}**, FAR **{far:.0%}**")
         if alert_parts:
             st.caption(f"Low flow alert (`Q < Q20 = {q20_val:.2f} m³/s`): " + " · ".join(alert_parts))
-    if show_band and band_model:
-        st.caption(f"Shaded band shows {MODEL_LABELS[band_model]} p10 to p90 interval.")
+    if show_band and band_models:
+        names = ", ".join(MODEL_LABELS[m] for m in band_models)
+        st.caption(f"Shaded bands (with dashed p10 and p90 edges) show: {names}.")
     if station_meta is not None:
         st.download_button(
             "Download station hydrograph (CSV)",

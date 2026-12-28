@@ -168,7 +168,8 @@ def test_hydrograph_chart_filters_nans_in_vega_spec():
     captured_specs: list[str] = []
 
     def fake_columns(n):
-        return tuple(st for _ in range(n))
+        count = len(n) if isinstance(n, (list, tuple)) else int(n)
+        return tuple(st for _ in range(count))
 
     checkbox_values = {
         "hydro_show_observed": True,
@@ -189,6 +190,7 @@ def test_hydrograph_chart_filters_nans_in_vega_spec():
     with (
         patch.object(st, "altair_chart", side_effect=lambda ch, **_: captured_specs.append(ch.to_json())),
         patch.object(st, "selectbox", side_effect=["All 2024 to 2025 windows", "All (days 1 to 14)"]),
+        patch.object(st, "segmented_control", return_value="Linear"),
         patch.object(st, "checkbox", side_effect=fake_checkbox),
         patch.object(st, "columns", side_effect=fake_columns),
         patch.object(st, "subheader"),

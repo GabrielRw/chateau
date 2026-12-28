@@ -215,3 +215,58 @@ def test_benchmark_view_renders_live_and_historical_modes_offline() -> None:
     # Switching to Historical backtest still renders cleanly.
     at.radio(key="benchmark_map_source").set_value("Historical backtest (2024 to 2025)").run()
     assert not at.exception, [e.value for e in at.exception]
+
+
+def test_simplify_vigieau_geojson_filters_sup_and_simplifies() -> None:
+    from benchmark.multi_basin.vigieau_zones import simplify_vigieau_geojson
+
+    ring = [[2.0, 48.0], [2.05, 48.0005], [2.1, 48.0], [2.1, 48.1], [2.0, 48.1], [2.0, 48.0]]
+    raw_fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Polygon", "coordinates": [ring]},
+                "properties": {
+                    "type": "SUP",
+                    "niveauGravite": "alerte_renforcee",
+                    "nom": "Zone Test SUP",
+                    "departement": {"nom": "Marne"},
+                },
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Polygon", "coordinates": [ring]},
+                "properties": {
+                    "type": "AEP",
+                    "niveauGravite": "crise",
+                    "nom": "Ignored AEP",
+                },
+            },
+        ],
+    }
+    out = simplify_vigieau_geojson(raw_fc, water_type="SUP", tolerance=0.01)
+    assert out["type"] == "FeatureCollection"
+    assert len(out["features"]) == 1
+    feat = out["features"][0]
+    assert feat["properties"]["level"] == "Alerte Renforcée"
+    assert feat["properties"]["departement"] == "Marne"
+    coords = feat["geometry"]["coordinates"][0]
+    assert coords[0] == coords[-1]
+    assert len(coords) == 5  # collinear midpoint removed
+
+
+def test_vigieau_zones_file_schema_and_size() -> None:
+    import gzip
+
+    path = REPO_ROOT / "benchmark" / "multi_basin" / "results" / "vigieau_zones_latest.geojson.gz"
+    assert path.is_file(), f"Missing VigiEau zones file: {path}"
+    assert path.stat().st_size < 500 * 1024
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        fc = json.load(fh)
+    assert fc["type"] == "FeatureCollection"
+    assert fc["water_type"] == "SUP"
+    assert len(fc["features"]) > 0
+    for feat in fc["features"][:10]:
+        assert feat["properties"]["niveau"] in ("vigilance", "alerte", "alerte_renforcee", "crise")
+        assert len(feat["properties"]["fill_color"]) == 4

@@ -746,6 +746,12 @@ def run_live_pipeline(
         f"weather={ok_weather}/{len(stations)} in {payload['runtime_seconds']:.1f}s.",
         flush=True,
     )
+    try:
+        from benchmark.multi_basin.vigieau_zones import fetch_and_save_vigieau_zones
+
+        fetch_and_save_vigieau_zones()
+    except Exception as exc:
+        print(f"  Warning: failed to refresh VigiEau zones GeoJSON: {exc}", flush=True)
     return payload
 
 

@@ -295,3 +295,38 @@ def test_benchmark_map_supports_drought_gain_and_low_kge_modes():
         )
         station_layer = next(layer for layer in deck.layers if layer.id == "benchmark_stations")
         assert len(station_layer.data) == 30
+        if mode == "drought":
+            assert station_layer.type == "IconLayer"
+            assert max(int(row["icon_size"]) for row in station_layer.data) <= 20
+            assert all(
+                str(row["icon_data"]["url"]).startswith("data:image/svg+xml;base64,")
+                for row in station_layer.data
+            )
+        else:
+            assert station_layer.type == "ScatterplotLayer"
+
+
+def test_drought_pie_probabilities_and_svg_encoder():
+    import base64
+
+    from views.benchmark import _make_pie_svg_data_uri, compute_drought_probabilities
+
+    station = {"q05_train": 1.0, "q10_train": 2.0, "q15_train": 3.0, "q25_train": 4.0}
+
+    assert compute_drought_probabilities(None, None, None, station) == {"No data": 1.0}
+    assert compute_drought_probabilities(1.5, 1.5, 1.5, station) == {"Alerte Renforcée": 1.0}
+    assert compute_drought_probabilities(0.5, None, None, station) == {"Crise": 1.0}
+
+    probs = compute_drought_probabilities(2.5, 0.8, 5.5, station)
+    assert abs(sum(probs.values()) - 1.0) < 1e-9
+    assert len(probs) >= 3
+
+    multi_uri = _make_pie_svg_data_uri(probs, selected=True)
+    assert multi_uri.startswith("data:image/svg+xml;base64,")
+    multi_svg = base64.b64decode(multi_uri.split(",", 1)[1]).decode("utf-8")
+    assert "<path " in multi_svg and "<svg " in multi_svg
+
+    single_uri = _make_pie_svg_data_uri({"Bon": 1.0}, selected=False)
+    assert single_uri.startswith("data:image/svg+xml;base64,")
+    single_svg = base64.b64decode(single_uri.split(",", 1)[1]).decode("utf-8")
+    assert "<circle " in single_svg and "<path " not in single_svg

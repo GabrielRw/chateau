@@ -666,3 +666,21 @@ def test_static_features_v2_and_deterministic_roundtrip(tmp_path: Path):
     assert np.allclose(pred_a["p50"], pred_b["p50"], atol=1e-7)
     assert np.all(pred_a["p10"] <= pred_a["p50"])
     assert np.all(pred_a["p50"] <= pred_a["p90"])
+
+
+def test_lyne_hollick_baseflow_bounds_and_nan_handling():
+    from model.hydro.features import lyne_hollick_baseflow
+
+    # Constant flow -> baseflow equals input cleanly
+    const = np.full(40, 5.0)
+    assert np.allclose(lyne_hollick_baseflow(const), const, atol=1e-6)
+
+    # Storm hydrograph with a NaN -> 0 <= baseflow <= q and NaN preserved
+    q = np.array([2.0] * 10 + [15.0, 20.0, 12.0, 7.0, 4.0, np.nan] + [2.0] * 10)
+    bf = lyne_hollick_baseflow(q)
+    assert bf.shape == q.shape
+    assert np.isnan(bf[15])
+    valid = np.isfinite(q)
+    assert np.all(bf[valid] >= 0.0)
+    assert np.all(bf[valid] <= q[valid] + 1e-9)
+    assert bf[11] < q[11]  # peak attenuated into baseflow + quickflow

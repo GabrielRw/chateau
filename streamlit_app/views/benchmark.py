@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import math
 from pathlib import Path
@@ -356,6 +357,7 @@ def build_benchmark_map_deck(
     drought_snapshot: dict[str, dict[str, Any]] | None = None,
     allowed_levels: set[str] | None = None,
     piv_low_kge: pd.DataFrame | None = None,
+    vigieau_zones: dict[str, Any] | None = None,
 ) -> pdk.Deck:
     """Build a PyDeck France map colored by regime, drought status, KGE gain, or low flow KGE."""
     outline_geo, basins_geo, rivers_geo = load_france_geo_layers()
@@ -573,37 +575,58 @@ def build_benchmark_map_deck(
             line_width_max_pixels=1.2,
             pickable=False,
         ),
-        pdk.Layer(
-            "GeoJsonLayer",
-            id="rivers_glow",
-            data=rivers_geo,
-            stroked=True,
-            filled=False,
-            get_line_color=[14, 165, 233, 115] if is_satellite else [56, 189, 248, 60],
-            get_line_width="properties.glow_width_px",
-            line_width_units="'pixels'",
-            line_width_min_pixels=3.0 if is_satellite else 2.8,
-            line_width_max_pixels=9.0,
-            line_cap_rounded=True,
-            line_joint_rounded=True,
-            pickable=False,
-        ),
-        pdk.Layer(
-            "GeoJsonLayer",
-            id="rivers_core",
-            data=rivers_geo,
-            stroked=True,
-            filled=False,
-            get_line_color=[125, 211, 252, 245] if is_satellite else "properties.color",
-            get_line_width="properties.width_px",
-            line_width_units="'pixels'",
-            line_width_min_pixels=1.3 if is_satellite else 1.2,
-            line_width_max_pixels=3.8,
-            line_cap_rounded=True,
-            line_joint_rounded=True,
-            pickable=True,
-        ),
     ]
+    if vigieau_zones and vigieau_zones.get("features"):
+        layers.append(
+            pdk.Layer(
+                "GeoJsonLayer",
+                id="vigieau_zones",
+                data=vigieau_zones,
+                stroked=True,
+                filled=True,
+                get_fill_color="properties.fill_color",
+                get_line_color="properties.line_color",
+                line_width_units="'pixels'",
+                get_line_width=1.0,
+                line_width_min_pixels=0.8,
+                line_width_max_pixels=1.6,
+                pickable=False,
+            )
+        )
+    layers.extend(
+        [
+            pdk.Layer(
+                "GeoJsonLayer",
+                id="rivers_glow",
+                data=rivers_geo,
+                stroked=True,
+                filled=False,
+                get_line_color=[14, 165, 233, 115] if is_satellite else [56, 189, 248, 60],
+                get_line_width="properties.glow_width_px",
+                line_width_units="'pixels'",
+                line_width_min_pixels=3.0 if is_satellite else 2.8,
+                line_width_max_pixels=9.0,
+                line_cap_rounded=True,
+                line_joint_rounded=True,
+                pickable=False,
+            ),
+            pdk.Layer(
+                "GeoJsonLayer",
+                id="rivers_core",
+                data=rivers_geo,
+                stroked=True,
+                filled=False,
+                get_line_color=[125, 211, 252, 245] if is_satellite else "properties.color",
+                get_line_width="properties.width_px",
+                line_width_units="'pixels'",
+                line_width_min_pixels=1.3 if is_satellite else 1.2,
+                line_width_max_pixels=3.8,
+                line_cap_rounded=True,
+                line_joint_rounded=True,
+                pickable=True,
+            ),
+        ]
+    )
     if not df_map.empty:
         layers.append(station_layer)
 
@@ -713,6 +736,25 @@ def load_all_stations() -> list[dict[str, Any]]:
             pass
     _, _, bench30 = load_benchmark_data()
     return bench30
+
+
+@st.cache_data(show_spinner=False)
+def _load_vigieau_zones_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "vigieau_zones_latest.geojson.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def load_vigieau_zones() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "vigieau_zones_latest.geojson.gz"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_vigieau_zones_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
 
 
 @st.cache_data(show_spinner=False)
@@ -2064,6 +2106,8 @@ def RenderBenchmark() -> None:
         bench_station_ids = {s["station_id"] for s in stations}
         hydro_df = load_backtest_hydrographs()
         live_payload = load_live_forecasts()
+        vigieau_zones = load_vigieau_zones()
+        show_vigieau_zones = False
 
         color_mode_map = {
             "Drought forecast (1 to 14d)": "drought",
@@ -2137,6 +2181,13 @@ def RenderBenchmark() -> None:
                         )
                         if checked:
                             allowed_levels.add(lvl)
+
+                    if use_live_source and vigieau_zones is not None:
+                        show_vigieau_zones = st.checkbox(
+                            "Zones d'alerte VigiEau (arrêtés actifs)",
+                            value=True,
+                            key="live_show_vigieau_zones",
+                        )
 
                     st.divider()
                     if use_live_source and live_payload is not None:
@@ -2259,6 +2310,11 @@ def RenderBenchmark() -> None:
                 drought_snapshot=drought_snapshot,
                 allowed_levels=allowed_levels,
                 piv_low_kge=piv_low_kge,
+                vigieau_zones=(
+                    vigieau_zones
+                    if (use_live_source and color_mode == "drought" and show_vigieau_zones)
+                    else None
+                ),
             )
             map_event = st.pydeck_chart(
                 deck,

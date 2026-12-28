@@ -1774,73 +1774,79 @@ def RenderBenchmark() -> None:
         "14 day windows per station)."
     )
 
-    weather_label = (
-        st.segmented_control(
-            "Weather input on held out test",
-            ["Archived NWP (primary)", "Observed weather (diagnostic)"],
-            default="Archived NWP (primary)",
-            required=True,
-            key="benchmark_weather_mode",
-        )
-        or "Archived NWP (primary)"
-    )
-    mode = "nwp" if weather_label.startswith("Archived") else "observed"
-
-    overall = summary["overall"][mode]
-    available_models = [m for m in MODEL_ORDER if m in overall]
-    if not available_models:
-        st.error("No recognized benchmark models were found in summary.json.")
-        return
-    gr6j_base = overall.get("gr6j_cemaneige")
-    best_kge_key = max(available_models, key=lambda m: overall[m]["kge_median"])
-    best_crps_key = min(available_models, key=lambda m: overall[m]["crps_median"])
-    best_low_key = max(available_models, key=lambda m: overall[m]["low_kge_median"])
-
-    gr6j_kge_help = f"Open loop GR6J median KGE: {gr6j_base['kge_median']:.3f}" if gr6j_base else None
-    gr6j_crps_help = f"Open loop GR6J median CRPS: {gr6j_base['crps_median']:.3f}" if gr6j_base else None
-    gr6j_low_help = f"Open loop GR6J median low flow KGE: {gr6j_base['low_kge_median']:.3f}" if gr6j_base else None
-
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric(
-        "Stations",
-        f"{summary['stations']}",
-        delta=f"{summary['test_issue_dates']} windows each",
-        delta_color="off",
-        delta_arrow="off",
-        border=True,
-    )
-    c2.metric(
-        "Best KGE",
-        f"{overall[best_kge_key]['kge_median']:.3f}",
-        delta=MODEL_LABELS[best_kge_key],
-        delta_color="off",
-        delta_arrow="off",
-        help=gr6j_kge_help,
-        border=True,
-    )
-    c3.metric(
-        "Best CRPS",
-        f"{overall[best_crps_key]['crps_median']:.3f}",
-        delta=MODEL_LABELS[best_crps_key],
-        delta_color="off",
-        delta_arrow="off",
-        help=gr6j_crps_help,
-        border=True,
-    )
-    c4.metric(
-        "Best low flow KGE",
-        f"{overall[best_low_key]['low_kge_median']:.3f}",
-        delta=MODEL_LABELS[best_low_key],
-        delta_color="off",
-        delta_arrow="off",
-        help=gr6j_low_help,
-        border=True,
-    )
-
-    mode_df = per_station[per_station["weather_mode"] == mode].copy()
     explorer_tab, overview_tab = st.tabs(["Forecast Map & Stations", "Overview & Regimes"])
 
     with overview_tab:
+        weather_label = (
+            st.segmented_control(
+                "Historical backtest weather input (2022 to 2025)",
+                ["Forecast weather (archived NWP)", "Observed weather (perfect rain upper bound)"],
+                default="Forecast weather (archived NWP)",
+                required=True,
+                key="benchmark_weather_mode",
+            )
+            or "Forecast weather (archived NWP)"
+        )
+        st.caption(
+            "Applies only to the 2022 to 2025 historical backtest below (never to live forecasts). "
+            "Forecast weather (archived NWP) measures real operational skill; observed weather "
+            "pretends future rain was known perfectly to isolate hydrological model error."
+        )
+        mode = "nwp" if weather_label.startswith("Forecast") else "observed"
+
+        overall = summary["overall"][mode]
+        available_models = [m for m in MODEL_ORDER if m in overall]
+        if not available_models:
+            st.error("No recognized benchmark models were found in summary.json.")
+            return
+        gr6j_base = overall.get("gr6j_cemaneige")
+        best_kge_key = max(available_models, key=lambda m: overall[m]["kge_median"])
+        best_crps_key = min(available_models, key=lambda m: overall[m]["crps_median"])
+        best_low_key = max(available_models, key=lambda m: overall[m]["low_kge_median"])
+
+        gr6j_kge_help = f"Open loop GR6J median KGE: {gr6j_base['kge_median']:.3f}" if gr6j_base else None
+        gr6j_crps_help = f"Open loop GR6J median CRPS: {gr6j_base['crps_median']:.3f}" if gr6j_base else None
+        gr6j_low_help = f"Open loop GR6J median low flow KGE: {gr6j_base['low_kge_median']:.3f}" if gr6j_base else None
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric(
+            "Stations",
+            f"{summary['stations']}",
+            delta=f"{summary['test_issue_dates']} windows each",
+            delta_color="off",
+            delta_arrow="off",
+            border=True,
+        )
+        c2.metric(
+            "Best KGE",
+            f"{overall[best_kge_key]['kge_median']:.3f}",
+            delta=MODEL_LABELS[best_kge_key],
+            delta_color="off",
+            delta_arrow="off",
+            help=gr6j_kge_help,
+            border=True,
+        )
+        c3.metric(
+            "Best CRPS",
+            f"{overall[best_crps_key]['crps_median']:.3f}",
+            delta=MODEL_LABELS[best_crps_key],
+            delta_color="off",
+            delta_arrow="off",
+            help=gr6j_crps_help,
+            border=True,
+        )
+        c4.metric(
+            "Best low flow KGE",
+            f"{overall[best_low_key]['low_kge_median']:.3f}",
+            delta=MODEL_LABELS[best_low_key],
+            delta_color="off",
+            delta_arrow="off",
+            help=gr6j_low_help,
+            border=True,
+        )
+
+        mode_df = per_station[per_station["weather_mode"] == mode].copy()
+
         st.subheader("Overall model comparison (median across 30 stations)", anchor=False)
         overall_rows = []
         for model in available_models:

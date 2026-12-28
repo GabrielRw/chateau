@@ -571,7 +571,9 @@ def run_live_pipeline(
         stations = stations_30
 
     gr6j_params = json.loads((ARTIFACTS_DIR / "gr6j_params_30.json").read_text(encoding="utf-8"))
-    lstm = RegionalLSTMForecaster.load(ARTIFACTS_DIR / "regional_lstm_30.pt")
+    lstm_200 = ARTIFACTS_DIR / "regional_lstm_200.pt"
+    lstm_ckpt = lstm_200 if lstm_200.is_file() else (ARTIFACTS_DIR / "regional_lstm_30.pt")
+    lstm = RegionalLSTMForecaster.load(lstm_ckpt)
     hybrid = HybridResidualForecaster.load(ARTIFACTS_DIR / "hybrid_gr6j_30.pt")
 
     print(
@@ -727,6 +729,7 @@ def run_live_pipeline(
             "flow": "Hub'Eau Hydrometrie API v2 (QmnJ daily mean flow)",
             "weather": "OpenMeteo Archive + Forecast API (batched daily precipitation & mean temperature)",
             "vigieau": "VigiEau API (official prefectural surface water drought decrees)",
+            "regional_lstm_checkpoint": lstm_ckpt.name,
         },
         "coverage": {
             "stations_total": len(stations),

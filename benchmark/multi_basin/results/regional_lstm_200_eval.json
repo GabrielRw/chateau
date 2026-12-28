@@ -1,0 +1,93 @@
+{
+  "n_train_basins": 200,
+  "max_train_area_km2": 110188.2,
+  "device": "mps",
+  "runtime_seconds": 589.18,
+  "training": {
+    "best_val_loss": 0.10032149365565275,
+    "epochs_run": 20,
+    "train_windows": 56250,
+    "val_windows": 13574,
+    "device": "mps"
+  },
+  "eval_30_basins": {
+    "nwp": {
+      "kge_median": 0.8017,
+      "nse_median": 0.8136,
+      "log_nse_median": 0.9119,
+      "mae_median": 0.3686,
+      "rmse_median": 1.464,
+      "crps_median": 0.2595,
+      "coverage_80_median": 0.792,
+      "peak_timing_mae_days_median": 2.4396,
+      "low_kge_median": 0.6058,
+      "high_kge_median": 0.4935
+    },
+    "observed": {
+      "kge_median": 0.8386,
+      "nse_median": 0.8219,
+      "log_nse_median": 0.905,
+      "mae_median": 0.3728,
+      "rmse_median": 1.3179,
+      "crps_median": 0.2615,
+      "coverage_80_median": 0.8214,
+      "peak_timing_mae_days_median": 2.3901,
+      "low_kge_median": 0.586,
+      "high_kge_median": 0.5139
+    }
+  },
+  "baseline_regional_lstm_30": {
+    "nwp": {
+      "kge_median": 0.8266,
+      "kge_mean": 0.7865,
+      "nse_median": 0.8212,
+      "nse_mean": 0.7652,
+      "log_nse_median": 0.9038,
+      "log_nse_mean": 0.8881,
+      "mae_median": 0.3738,
+      "mae_mean": 4.7573,
+      "rmse_median": 1.5048,
+      "rmse_mean": 9.6485,
+      "crps_median": 0.2662,
+      "crps_mean": 3.1882,
+      "coverage_80_median": 0.7666,
+      "coverage_80_mean": 0.7617,
+      "peak_timing_mae_days_median": 2.3516,
+      "peak_timing_mae_days_mean": 2.4143,
+      "low_kge_median": 0.4959,
+      "low_kge_mean": 0.221,
+      "low_mae_median": 0.071,
+      "low_mae_mean": 0.6996,
+      "high_kge_median": 0.4777,
+      "high_kge_mean": 0.4394,
+      "high_mae_median": 3.2511,
+      "high_mae_mean": 19.1659
+    },
+    "observed": {
+      "kge_median": 0.8646,
+      "kge_mean": 0.8423,
+      "nse_median": 0.8313,
+      "nse_mean": 0.8057,
+      "log_nse_median": 0.9176,
+      "log_nse_mean": 0.8977,
+      "mae_median": 0.378,
+      "mae_mean": 4.5306,
+      "rmse_median": 1.3113,
+      "rmse_mean": 9.0741,
+      "crps_median": 0.2601,
+      "crps_mean": 2.9808,
+      "coverage_80_median": 0.7794,
+      "coverage_80_mean": 0.7853,
+      "peak_timing_mae_days_median": 2.3407,
+      "peak_timing_mae_days_mean": 2.3289,
+      "low_kge_median": 0.4747,
+      "low_kge_mean": 0.3032,
+      "low_mae_median": 0.0726,
+      "low_mae_mean": 0.625,
+      "high_kge_median": 0.5278,
+      "high_kge_mean": 0.4816,
+      "high_mae_median": 2.7425,
+      "high_mae_mean": 17.8817
+    }
+  }
+}

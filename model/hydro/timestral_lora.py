@@ -195,31 +195,31 @@ def pack_hydro_batch(
     role_target: int,
     role_known_cov: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pack (B, T) log flow and (B, 2, T) / (B, 2, H) weather covariates for predict_block."""
+    """Pack (B, T) log flow and (B, C, T) / (B, C, H) weather covariates for predict_block."""
     bsz, ctx_len = flow_ctx.shape
+    n_cov = int(cov_ctx.shape[1])
+    rows_per_sample = 1 + n_cov
     h_len = patch_size
     device = flow_ctx.device
     dtype = flow_ctx.dtype
 
-    # Interleave 3 rows per sample: [target flow, precip, temp]
-    inputs = torch.stack([flow_ctx, cov_ctx[:, 0], cov_ctx[:, 1]], dim=1).reshape(bsz * 3, ctx_len)
-    cov_obs = torch.ones((bsz, 2, ctx_len), device=device, dtype=torch.bool)
-    observed = torch.stack([flow_obs, cov_obs[:, 0], cov_obs[:, 1]], dim=1).reshape(bsz * 3, ctx_len)
+    # Interleave (1 + C) rows per sample: [target flow, cov_0, ..., cov_{C-1}]
+    inputs = torch.cat([flow_ctx.unsqueeze(1), cov_ctx], dim=1).reshape(bsz * rows_per_sample, ctx_len)
+    cov_obs = torch.ones((bsz, n_cov, ctx_len), device=device, dtype=torch.bool)
+    observed = torch.cat([flow_obs.unsqueeze(1), cov_obs], dim=1).reshape(bsz * rows_per_sample, ctx_len)
 
-    group_ids = torch.arange(bsz, device=device, dtype=torch.long).repeat_interleave(3)
+    group_ids = torch.arange(bsz, device=device, dtype=torch.long).repeat_interleave(rows_per_sample)
     role_ids = torch.tensor(
-        [role_target, role_known_cov, role_known_cov], device=device, dtype=torch.long
+        [role_target] + [role_known_cov] * n_cov, device=device, dtype=torch.long
     ).repeat(bsz)
 
-    known_future = torch.zeros((bsz, 3, h_len), device=device, dtype=dtype)
-    known_future[:, 1, :horizon] = cov_fut[:, 0, :horizon]
-    known_future[:, 2, :horizon] = cov_fut[:, 1, :horizon]
-    known_future = known_future.reshape(bsz * 3, h_len)
+    known_future = torch.zeros((bsz, rows_per_sample, h_len), device=device, dtype=dtype)
+    known_future[:, 1:, :horizon] = cov_fut[:, :, :horizon]
+    known_future = known_future.reshape(bsz * rows_per_sample, h_len)
 
-    known_future_mask = torch.zeros((bsz, 3, h_len), device=device, dtype=torch.bool)
-    known_future_mask[:, 1, :horizon] = True
-    known_future_mask[:, 2, :horizon] = True
-    known_future_mask = known_future_mask.reshape(bsz * 3, h_len)
+    known_future_mask = torch.zeros((bsz, rows_per_sample, h_len), device=device, dtype=torch.bool)
+    known_future_mask[:, 1:, :horizon] = True
+    known_future_mask = known_future_mask.reshape(bsz * rows_per_sample, h_len)
 
     return inputs, observed, group_ids, role_ids, known_future, known_future_mask
 

@@ -772,6 +772,12 @@ def run_live_pipeline(
     except Exception as exc:
         print(f"  Warning: failed to generate 90 day ESP forecasts: {exc}", flush=True)
     try:
+        from benchmark.multi_basin.live_verification import update_live_verification_ledger
+
+        update_live_verification_ledger(payload)
+    except Exception as exc:
+        print(f"  Warning: failed to update live verification ledger: {exc}", flush=True)
+    try:
         from benchmark.multi_basin.vigieau_zones import fetch_and_save_vigieau_zones
 
         fetch_and_save_vigieau_zones()

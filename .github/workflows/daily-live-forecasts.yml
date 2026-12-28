@@ -37,7 +37,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add benchmark/multi_basin/results/live_forecasts_latest.json benchmark/multi_basin/results/live_forecasts_90d.json.gz benchmark/multi_basin/results/vigieau_zones_latest.geojson.gz
+          git add benchmark/multi_basin/results/live_forecasts_latest.json benchmark/multi_basin/results/live_forecasts_90d.json.gz benchmark/multi_basin/results/live_verification_ledger.json.gz benchmark/multi_basin/results/vigieau_zones_latest.geojson.gz
           if git diff --cached --quiet; then
             echo "No forecast changes to commit."
           else

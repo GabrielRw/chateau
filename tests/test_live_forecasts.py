@@ -494,3 +494,41 @@ def test_vigieau_layer_fades_past_day_14():
     op_faded = next(l.opacity for l in deck_faded.layers if l.id == "vigieau_zones")
     assert op_full == 1.0
     assert op_faded == 0.25
+
+
+def test_hydro_diagnostics_schema_and_live_verification(tmp_path: Path):
+    from benchmark.multi_basin.live_verification import update_live_verification_ledger
+    from views.benchmark import _compute_neural_physical_agreement, load_benchmark_data, load_live_forecasts
+
+    diag_path = REPO_ROOT / "benchmark" / "multi_basin" / "results" / "hydro_diagnostics.json"
+    assert diag_path.is_file()
+    diag = json.loads(diag_path.read_text(encoding="utf-8"))
+    assert len(diag["fdc_by_station"]) == 30
+    assert len(diag["exceedance_pcts"]) == 17
+    bss_1d = diag["reliability"]["bench30_nwp"]["crise_q05"]["+1d"]["bss"]
+    assert bss_1d is not None and bss_1d > 0.5
+
+    # Verify live verification ledger scores a +1d observation accurately
+    ledger_p = tmp_path / "ledger.json.gz"
+    p_day1 = {
+        "issued_at": "2026-12-27",
+        "history_dates": ["2026-12-27"],
+        "stations": {"S1": {"history": {"flow_m3s": [1.0]}, "forecasts": {"regional_lstm": {"p50": [2.0] * 14}}}},
+    }
+    p_day2 = {
+        "issued_at": "2026-12-28",
+        "history_dates": ["2026-12-27", "2026-12-28"],
+        "stations": {"S1": {"history": {"flow_m3s": [1.0, 2.5]}, "forecasts": {"regional_lstm": {"p50": [2.6] * 14}}}},
+    }
+    update_live_verification_ledger(p_day1, ledger_path=ledger_p)
+    l2 = update_live_verification_ledger(p_day2, ledger_path=ledger_p)
+    assert l2["verified_summary"]["+1d"]["n_verified_pairs"] == 1
+    assert abs(l2["verified_summary"]["+1d"]["mae_m3s"] - 0.5) < 1e-6
+
+    # Verify neural vs physical agreement helper on live 30 benchmark stations
+    _, _, stations = load_benchmark_data()
+    live = load_live_forecasts()
+    assert live is not None
+    agr = _compute_neural_physical_agreement(live, stations, 1, "seasonal")
+    assert agr["total"] == 30
+    assert agr["exact"] + agr["close"] + agr["divergent"] == 30

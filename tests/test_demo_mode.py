@@ -205,3 +205,22 @@ def test_lead_day_skill_curve_covers_all_14_days_and_6_models():
     assert skill_df["model"].nunique() == 8
     assert np.isfinite(skill_df["median_kge"]).all()
     assert np.isfinite(skill_df["median_mae"]).all()
+
+
+def test_benchmark_cache_invalidates_on_file_change(tmp_path: Path):
+    import json
+    import views.benchmark as bm
+
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    (tmp_path / "stations_30.json").write_text("[]", encoding="utf-8")
+    (results_dir / "per_station.csv").write_text("weather_mode,model,station_id,kge\n", encoding="utf-8")
+    summary_path = results_dir / "summary.json"
+    summary_path.write_text(json.dumps({"marker": 1}), encoding="utf-8")
+
+    with patch.object(bm, "BENCHMARK_DIR", tmp_path):
+        s1, _, _ = bm.load_benchmark_data()
+        assert s1["marker"] == 1
+        summary_path.write_text(json.dumps({"marker": 2, "extra": True}), encoding="utf-8")
+        s2, _, _ = bm.load_benchmark_data()
+        assert s2["marker"] == 2

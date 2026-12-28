@@ -238,19 +238,44 @@ HYDROGRAPH_MODELS = [
 
 
 @st.cache_data(show_spinner=False)
-def load_benchmark_data() -> tuple[dict[str, Any], pd.DataFrame, list[dict[str, Any]]]:
+def _load_benchmark_data_cached(
+    fingerprint: tuple[int, int, int, int, int, int],
+) -> tuple[dict[str, Any], pd.DataFrame, list[dict[str, Any]]]:
+    del fingerprint
     summary = json.loads((BENCHMARK_DIR / "results" / "summary.json").read_text(encoding="utf-8"))
     per_station = pd.read_csv(BENCHMARK_DIR / "results" / "per_station.csv")
     stations = json.loads((BENCHMARK_DIR / "stations_30.json").read_text(encoding="utf-8"))
     return summary, per_station, stations
 
 
+def load_benchmark_data() -> tuple[dict[str, Any], pd.DataFrame, list[dict[str, Any]]]:
+    summary_st = (BENCHMARK_DIR / "results" / "summary.json").stat()
+    csv_st = (BENCHMARK_DIR / "results" / "per_station.csv").stat()
+    stations_st = (BENCHMARK_DIR / "stations_30.json").stat()
+    fingerprint = (
+        summary_st.st_mtime_ns,
+        summary_st.st_size,
+        csv_st.st_mtime_ns,
+        csv_st.st_size,
+        stations_st.st_mtime_ns,
+        stations_st.st_size,
+    )
+    return _load_benchmark_data_cached(fingerprint)
+
+
 @st.cache_data(show_spinner=False)
+def _load_backtest_hydrographs_cached(mtime_ns: int, size: int) -> pd.DataFrame:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "backtest_hydrographs.csv.gz"
+    return pd.read_csv(path)
+
+
 def load_backtest_hydrographs() -> pd.DataFrame | None:
     path = BENCHMARK_DIR / "results" / "backtest_hydrographs.csv.gz"
     if not path.is_file():
         return None
-    return pd.read_csv(path)
+    st_info = path.stat()
+    return _load_backtest_hydrographs_cached(st_info.st_mtime_ns, st_info.st_size)
 
 
 def _kge_score(obs: np.ndarray, sim: np.ndarray) -> float | None:
@@ -887,10 +912,18 @@ def RenderBenchmark() -> None:
     mode = "nwp" if weather_label.startswith("Archived") else "observed"
 
     overall = summary["overall"][mode]
-    gr6j_base = overall["gr6j_cemaneige"]
-    best_kge_key = max(MODEL_ORDER, key=lambda m: overall[m]["kge_median"])
-    best_crps_key = min(MODEL_ORDER, key=lambda m: overall[m]["crps_median"])
-    best_low_key = max(MODEL_ORDER, key=lambda m: overall[m]["low_kge_median"])
+    available_models = [m for m in MODEL_ORDER if m in overall]
+    if not available_models:
+        st.error("No recognized benchmark models were found in summary.json.")
+        return
+    gr6j_base = overall.get("gr6j_cemaneige")
+    best_kge_key = max(available_models, key=lambda m: overall[m]["kge_median"])
+    best_crps_key = min(available_models, key=lambda m: overall[m]["crps_median"])
+    best_low_key = max(available_models, key=lambda m: overall[m]["low_kge_median"])
+
+    gr6j_kge_help = f"Open loop GR6J median KGE: {gr6j_base['kge_median']:.3f}" if gr6j_base else None
+    gr6j_crps_help = f"Open loop GR6J median CRPS: {gr6j_base['crps_median']:.3f}" if gr6j_base else None
+    gr6j_low_help = f"Open loop GR6J median low flow KGE: {gr6j_base['low_kge_median']:.3f}" if gr6j_base else None
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric(
@@ -907,7 +940,7 @@ def RenderBenchmark() -> None:
         delta=MODEL_LABELS[best_kge_key],
         delta_color="off",
         delta_arrow="off",
-        help=f"Open loop GR6J median KGE: {gr6j_base['kge_median']:.3f}",
+        help=gr6j_kge_help,
         border=True,
     )
     c3.metric(
@@ -916,7 +949,7 @@ def RenderBenchmark() -> None:
         delta=MODEL_LABELS[best_crps_key],
         delta_color="off",
         delta_arrow="off",
-        help=f"Open loop GR6J median CRPS: {gr6j_base['crps_median']:.3f}",
+        help=gr6j_crps_help,
         border=True,
     )
     c4.metric(
@@ -925,7 +958,7 @@ def RenderBenchmark() -> None:
         delta=MODEL_LABELS[best_low_key],
         delta_color="off",
         delta_arrow="off",
-        help=f"Open loop GR6J median low flow KGE: {gr6j_base['low_kge_median']:.3f}",
+        help=gr6j_low_help,
         border=True,
     )
 
@@ -935,7 +968,7 @@ def RenderBenchmark() -> None:
     with overview_tab:
         st.subheader("Overall model comparison (median across 30 stations)", anchor=False)
         overall_rows = []
-        for model in MODEL_ORDER:
+        for model in available_models:
             m = overall[model]
             overall_rows.append(
                 {
@@ -973,7 +1006,7 @@ def RenderBenchmark() -> None:
         )
 
         st.subheader("Median KGE by hydrological regime", anchor=False)
-        regime_selected = _render_model_tickboxes("regime_show")
+        regime_selected = [m for m in _render_model_tickboxes("regime_show") if m in available_models]
         if not regime_selected:
             st.info("Tick at least one model above to display the regime comparison.")
         else:
@@ -982,9 +1015,12 @@ def RenderBenchmark() -> None:
             regime_table_rows = []
             for regime_key, regime_name in REGIME_LABELS.items():
                 stats_by_model = by_regime[regime_key]
+                present = [m for m in regime_selected if m in stats_by_model]
+                if not present:
+                    continue
                 table_row: dict[str, Any] = {"Regime": regime_name}
-                best_model = max(regime_selected, key=lambda m: stats_by_model[m]["kge_median"])
-                for model in regime_selected:
+                best_model = max(present, key=lambda m: stats_by_model[m]["kge_median"])
+                for model in present:
                     kge_val = float(stats_by_model[model]["kge_median"])
                     table_row[MODEL_LABELS[model]] = round(kge_val, 3)
                     regime_chart_rows.append(

@@ -295,6 +295,10 @@ def test_benchmark_map_supports_drought_gain_and_low_kge_modes():
         )
         station_layer = next(layer for layer in deck.layers if layer.id == "benchmark_stations")
         assert len(station_layer.data) == 30
+        for row in station_layer.data:
+            for key in ("tooltip_line1", "tooltip_line2", "tooltip_line3", "tooltip_line4"):
+                text = str(row[key])
+                assert "<b" not in text and "<br" not in text, (mode, key, text)
         if mode == "drought":
             assert station_layer.type == "IconLayer"
             assert max(int(row["icon_size"]) for row in station_layer.data) <= 20

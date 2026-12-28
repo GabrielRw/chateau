@@ -393,6 +393,10 @@ def build_benchmark_map_deck(
 
         icon_data: dict[str, Any] | None = None
         icon_size = 13
+        tooltip_line1 = ""
+        tooltip_line2 = ""
+        tooltip_line3 = ""
+        tooltip_line4 = ""
         if color_mode == "drought":
             snap = (drought_snapshot or {}).get(sid, {})
             flow_val = snap.get("flow")
@@ -408,9 +412,6 @@ def build_benchmark_map_deck(
                 for lvl in DROUGHT_LEVEL_ORDER
                 if probs.get(lvl, 0.0) >= 0.01
             ]
-            prob_line = (
-                f"Risk split: {' · '.join(prob_items)}<br/>" if prob_items else ""
-            )
             icon_data = {
                 "url": _make_pie_svg_data_uri(
                     probs,
@@ -431,34 +432,28 @@ def build_benchmark_map_deck(
             )
             if obs_val is not None:
                 obs_level = classify_drought_level(obs_val, s)
-                obs_line = f"Observed on target date: {obs_val:.2f} m³/s ({obs_level})<br/>"
+                obs_line = f"Observed: {obs_val:.2f} m³/s ({obs_level})"
             elif snap.get("last_observed_flow") is not None:
                 last_date_txt = snap.get("last_observed_date") or "recent"
                 obs_line = (
-                    f"Last Hub'Eau reading: {float(snap['last_observed_flow']):.2f} m³/s "
-                    f"({last_date_txt})<br/>"
+                    f"Last Hub'Eau: {float(snap['last_observed_flow']):.2f} m³/s ({last_date_txt})"
                 )
             else:
-                obs_line = "Observed on target date: No data<br/>"
+                obs_line = "Observed: No data"
             q25_txt = f"{float(s['q25_train']):.2f}" if s.get("q25_train") is not None else "n/a"
             q05_txt = f"{float(s['q05_train']):.2f}" if s.get("q05_train") is not None else "n/a"
             dot_color = DROUGHT_RGB.get(level, DROUGHT_RGB["No data"])
-            tooltip_body = (
-                f"Status: <b>{level}</b> · {rlabel} · {sid}<br/>"
-                f"{prob_line}"
-                f"Shown flow: {flow_txt}{band_txt}<br/>"
-                f"{obs_line}"
-                f"2012 to 2019 proxies: Q25={q25_txt}, Q05={q05_txt} m³/s"
-            )
+            tooltip_line1 = f"Status: {level} · {rlabel} ({sid})"
+            tooltip_line2 = f"Risk split: {' · '.join(prob_items)}" if prob_items else ""
+            tooltip_line3 = f"Forecast: {flow_txt}{band_txt}"
+            tooltip_line4 = f"{obs_line} · Q25={q25_txt}, Q05={q05_txt}"
         elif color_mode == "gain":
             delta = (ens_kge - gr6j_kge) if ens_kge is not None and gr6j_kge is not None else None
             dot_color = _gain_rgb(delta)
             delta_txt = f"{delta:+.3f}" if delta is not None else "n/a"
-            tooltip_body = (
-                f"{rlabel} · {sid}<br/>"
-                f"Ensemble minus GR6J KGE: <b>{delta_txt}</b><br/>"
-                f"Ensemble: {ens_txt} · GR6J: {gr6j_txt}"
-            )
+            tooltip_line1 = f"{rlabel} · {sid}"
+            tooltip_line2 = f"Ensemble minus GR6J KGE: {delta_txt}"
+            tooltip_line3 = f"Ensemble: {ens_txt} · GR6J: {gr6j_txt}"
         elif color_mode == "low_kge":
             low_val = (
                 float(piv_low_kge.loc[sid, "ensemble_3fam_global"])
@@ -470,18 +465,14 @@ def build_benchmark_map_deck(
             )
             dot_color = _low_kge_rgb(low_val)
             low_txt = f"{low_val:.3f}" if low_val is not None else "n/a"
-            tooltip_body = (
-                f"{rlabel} · {sid}<br/>"
-                f"Ensemble Low flow KGE: <b>{low_txt}</b><br/>"
-                f"Overall Ensemble KGE: {ens_txt}"
-            )
+            tooltip_line1 = f"{rlabel} · {sid}"
+            tooltip_line2 = f"Ensemble Low flow KGE: {low_txt}"
+            tooltip_line3 = f"Overall Ensemble KGE: {ens_txt}"
         else:
             dot_color = REGIME_RGB.get(regime_key, [20, 120, 240, 240])
-            tooltip_body = (
-                f"{rlabel} · {sid}<br/>"
-                f"Area: {float(s['area_km2']):.1f} km²<br/>"
-                f"Ensemble KGE: {ens_txt} · LSTM KGE: {lstm_txt} · GR6J KGE: {gr6j_txt}"
-            )
+            tooltip_line1 = f"{rlabel} · {sid} · {float(s['area_km2']):.1f} km²"
+            tooltip_line2 = f"Ensemble KGE: {ens_txt} · LSTM KGE: {lstm_txt}"
+            tooltip_line3 = f"GR6J KGE: {gr6j_txt}"
 
         row_item: dict[str, Any] = {
             "station_id": sid,
@@ -492,7 +483,10 @@ def build_benchmark_map_deck(
             "dot_color": dot_color,
             "radius": 8.0 if sid == selected_id else 5.2,
             "tooltip_title": s["name"],
-            "tooltip_body": tooltip_body,
+            "tooltip_line1": tooltip_line1,
+            "tooltip_line2": tooltip_line2,
+            "tooltip_line3": tooltip_line3,
+            "tooltip_line4": tooltip_line4,
         }
         if icon_data is not None:
             row_item["icon_data"] = icon_data
@@ -602,14 +596,23 @@ def build_benchmark_map_deck(
         map_style=style_url,
         tooltip={
             "html": (
-                "<div style='font-family:sans-serif;font-size:12px;'>"
-                "<b>{tooltip_title}</b><br/>{tooltip_body}</div>"
+                "<div style='font-family:sans-serif;font-size:12px;line-height:1.4;"
+                "max-width:290px;white-space:normal;word-wrap:break-word;'>"
+                "<div style='font-weight:700;font-size:13px;margin-bottom:3px;'>{tooltip_title}</div>"
+                "<div style='color:#e2e8f0;'>{tooltip_line1}</div>"
+                "<div style='color:#cbd5e1;'>{tooltip_line2}</div>"
+                "<div style='color:#cbd5e1;'>{tooltip_line3}</div>"
+                "<div style='color:#94a3b8;font-size:11px;margin-top:2px;'>{tooltip_line4}</div>"
+                "</div>"
             ),
             "style": {
-                "backgroundColor": "#0f172a",
+                "backgroundColor": "rgba(15, 23, 42, 0.96)",
                 "color": "#f8fafc",
-                "borderRadius": "6px",
-                "padding": "6px 9px",
+                "borderRadius": "8px",
+                "padding": "8px 11px",
+                "maxWidth": "310px",
+                "whiteSpace": "normal",
+                "boxShadow": "0 4px 14px rgba(0,0,0,0.35)",
             },
         },
     )
@@ -2042,27 +2045,26 @@ def RenderBenchmark() -> None:
                     st.divider()
                     st.markdown("**Seuils de vigilance**")
                     allowed_levels = set()
-                    for pair_idx in range(0, len(DROUGHT_LEVEL_ORDER), 2):
-                        c_pair = st.columns([0.44, 0.56])
-                        for col_item, lvl in zip(c_pair, DROUGHT_LEVEL_ORDER[pair_idx : pair_idx + 2]):
-                            sq = (
-                                f"<span style='display:inline-block;width:10px;height:10px;"
-                                f"background:{DROUGHT_COLORS[lvl]};border:1px solid #334155;"
-                                "vertical-align:middle;margin-right:4px;flex-shrink:0;'></span>"
-                            )
-                            c_box, c_txt = col_item.columns([0.24, 0.76])
-                            checked = c_box.checkbox(
-                                lvl,
-                                value=True,
-                                key=f"drought_lvl_{lvl}",
-                                label_visibility="collapsed",
-                            )
-                            c_txt.markdown(
-                                f"<div style='font-size:11.5px;line-height:1.2;display:flex;align-items:center;'>{sq}<span>{lvl}</span></div>",
-                                unsafe_allow_html=True,
-                            )
-                            if checked:
-                                allowed_levels.add(lvl)
+                    for lvl in DROUGHT_LEVEL_ORDER:
+                        sq = (
+                            f"<span style='display:inline-block;width:12px;height:12px;"
+                            f"background:{DROUGHT_COLORS[lvl]};border:1px solid #475569;"
+                            "border-radius:2px;flex-shrink:0;'></span>"
+                        )
+                        c_box, c_txt = st.columns([0.16, 0.84], vertical_alignment="center")
+                        checked = c_box.checkbox(
+                            lvl,
+                            value=True,
+                            key=f"drought_lvl_{lvl}",
+                            label_visibility="collapsed",
+                        )
+                        c_txt.markdown(
+                            f"<div style='font-size:13px;line-height:1.25;display:flex;align-items:center;"
+                            f"gap:7px;white-space:nowrap;'>{sq}<span>{lvl}</span></div>",
+                            unsafe_allow_html=True,
+                        )
+                        if checked:
+                            allowed_levels.add(lvl)
 
                     st.divider()
                     if use_live_source and live_payload is not None:

@@ -129,11 +129,16 @@ def test_backtest_hydrographs_cover_all_30_stations():
         "regional_lstm_p50",
         "regional_lstm_p90",
         "timestral_28m_adapted_p50",
+        "timestral_28m_seq_more_win_no_noise_p50",
         "hybrid_gr6j_residual_p50",
+        "ensemble_3fam_global_p50",
     }
     assert expected_cols.issubset(df.columns)
     assert df["regional_lstm_p50"].notna().all()
     assert df["gr6j_cemaneige_p50"].notna().all()
+    assert df["timestral_28m_seq_more_win_no_noise_p50"].notna().all()
+    assert df["ensemble_3fam_global_p50"].notna().sum() == df["hybrid_gr6j_residual_p50"].notna().sum()
+    assert df["ensemble_3fam_global_p50"].notna().sum() > 15000
 
 
 def test_hydrograph_chart_filters_nans_in_vega_spec():
@@ -151,7 +156,9 @@ def test_hydrograph_chart_filters_nans_in_vega_spec():
 
     checkbox_values = {
         "hydro_show_observed": True,
+        "hydro_show_ensemble_3fam_global": True,
         "hydro_show_regional_lstm": False,
+        "hydro_show_timestral_28m_seq_more_win_no_noise": False,
         "hydro_show_hybrid_gr6j_residual": False,
         "hydro_show_timestral_28m_adapted": True,
         "hydro_show_timestral_28m_zs": False,
@@ -184,8 +191,8 @@ def test_lead_day_skill_curve_covers_all_14_days_and_6_models():
     hydro_df = load_backtest_hydrographs()
     assert hydro_df is not None
     skill_df = compute_lead_day_skill(hydro_df)
-    assert len(skill_df) == 84
+    assert len(skill_df) == 112
     assert sorted(skill_df["lead_day"].unique().tolist()) == list(range(1, 15))
-    assert skill_df["model"].nunique() == 6
+    assert skill_df["model"].nunique() == 8
     assert np.isfinite(skill_df["median_kge"]).all()
     assert np.isfinite(skill_df["median_mae"]).all()

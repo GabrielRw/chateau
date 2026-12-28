@@ -284,3 +284,50 @@ def extract_static_vector(
         else:
             values.append(_safe_float(meta.get(name), 0.0))
     return np.asarray(values, dtype=np.float64)
+
+
+def lyne_hollick_baseflow(
+    q: object,
+    *,
+    alpha: float = 0.925,
+    passes: int = 3,
+) -> np.ndarray:
+    """Separate baseflow from quickflow using a multi pass Lyne Hollick digital filter.
+
+    Follows the standard 3 pass recursive digital filter (forward, backward, forward)
+    used in hydrograph separation and spell transition studies (e.g. CAMELS-FR).
+    Guarantees 0 <= baseflow <= q on all finite non negative inputs while preserving NaNs.
+    """
+    raw = np.asarray(q, dtype=np.float64).ravel()
+    if raw.size == 0:
+        return raw.copy()
+    valid_mask = np.isfinite(raw)
+    if not np.any(valid_mask) or raw.size < 3:
+        out = np.where(valid_mask, np.maximum(raw, 0.0), np.nan)
+        return out
+
+    filled = (
+        pd.Series(np.where(valid_mask, np.maximum(raw, 0.0), np.nan))
+        .interpolate(limit_direction="both")
+        .fillna(0.0)
+        .to_numpy(dtype=np.float64)
+    )
+    a = float(np.clip(alpha, 0.0, 0.999))
+    coef = (1.0 + a) * 0.5
+    cur = filled.copy()
+
+    n_passes = max(1, int(passes))
+    for p_idx in range(n_passes):
+        if p_idx % 2 == 1:
+            seq = cur[::-1]
+        else:
+            seq = cur
+        qf = np.zeros_like(seq)
+        for i in range(1, seq.size):
+            qf_i = a * qf[i - 1] + coef * (seq[i] - seq[i - 1])
+            qf[i] = min(max(qf_i, 0.0), seq[i])
+        qb = np.clip(seq - qf, 0.0, seq)
+        cur = qb[::-1] if (p_idx % 2 == 1) else qb
+
+    cur = np.clip(cur, 0.0, filled)
+    return np.where(valid_mask, cur, np.nan)

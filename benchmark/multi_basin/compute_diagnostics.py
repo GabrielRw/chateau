@@ -23,7 +23,7 @@ import pandas as pd
 import torch
 from scipy.stats import norm
 
-from benchmark.multi_basin import dataset, protocol
+from benchmark.multi_basin import dataset, metrics, protocol
 from benchmark.multi_basin.train_regional_200 import _extract_obs_windows
 from model.hydro import RegionalLSTMForecaster
 
@@ -126,6 +126,15 @@ def _compute_reliability_block(
     return out
 
 
+def _kge_sqrt(obs: np.ndarray, sim: np.ndarray) -> float:
+    o = np.asarray(obs, dtype=np.float64).ravel()
+    s = np.asarray(sim, dtype=np.float64).ravel()
+    mask = np.isfinite(o) & np.isfinite(s)
+    if mask.sum() < 2:
+        return float("nan")
+    return float(metrics.kge(np.sqrt(np.maximum(o[mask], 0.0)), np.sqrt(np.maximum(s[mask], 0.0))))
+
+
 def _fdc_values(arr: np.ndarray) -> list[float | None]:
     vals = np.asarray(arr, dtype=np.float64).ravel()
     vals = vals[np.isfinite(vals) & (vals >= 0.0)]
@@ -145,14 +154,30 @@ def main() -> None:
     manifest = dataset.load_manifest()
     test_issues = protocol.test_issue_dates()
 
-    # Load GR6J CemaNeige predictions from backtest_hydrographs.csv.gz for FDC comparison
-    hydro_df = pd.read_csv(HYDRO_PATH, usecols=["station_id", "observed", "gr6j_cemaneige_p50"])
+    # Load full backtest_hydrographs.csv.gz for FDC, KGE(sqrt), and 2022 drought vs 2024 wet stress test
+    hydro_models = (
+        "gr6j_cemaneige",
+        "gr6j_assimilated",
+        "timestral_28m_seq_more_win_no_noise",
+        "regional_lstm",
+        "hybrid_gr6j_residual",
+        "ensemble_3fam_global",
+    )
+    use_cols = ["station_id", "issued_at", "target_date", "observed"] + [f"{m}_p50" for m in hydro_models]
+    hydro_df = pd.read_csv(HYDRO_PATH, usecols=use_cols)
+    hydro_df["target_ts"] = pd.to_datetime(hydro_df["target_date"])
 
     b30_preds: dict[str, dict[str, np.ndarray]] = {}
     b30_metas: dict[str, dict[str, Any]] = {}
     fdc_by_station: dict[str, dict[str, list[float | None]]] = {}
+    kge_sqrt_lists: dict[str, list[float]] = {m: [] for m in (*hydro_models, "regional_lstm_200")}
+    stress_models = ("regional_lstm_200", "ensemble_3fam_global", "gr6j_assimilated", "gr6j_cemaneige")
+    stress_raw: dict[str, dict[str, dict[str, list[float]]]] = {
+        p: {m: {"kge": [], "kge_sqrt": [], "mae": []} for m in stress_models}
+        for p in ("drought_2022", "wet_2024")
+    }
 
-    print(f"Computing FDC and reliability/BSS on 30 benchmark stations ({device})...", flush=True)
+    print(f"Computing FDC, reliability/BSS, KGE(sqrt), and stress test on 30 stations ({device})...", flush=True)
     for m in manifest:
         sid = str(m["station_id"])
         meta = dict(m)
@@ -171,6 +196,54 @@ def main() -> None:
             "regional_lstm_200": _fdc_values(pred["p50"]),
             "gr6j_cemaneige": _fdc_values(gr6j_vals),
         }
+
+        kge_sqrt_lists["regional_lstm_200"].append(_kge_sqrt(y_true, pred["p50"]))
+        obs_h = sub_h["observed"].to_numpy(dtype=np.float64)
+        for hm in hydro_models:
+            kge_sqrt_lists[hm].append(_kge_sqrt(obs_h, sub_h[f"{hm}_p50"].to_numpy(dtype=np.float64)))
+
+        # Build aligned DataFrame for regional_lstm_200 to slice drought_2022 and wet_2024 identically
+        td_rows = []
+        for i, iss in enumerate(test_issues):
+            for h in range(protocol.HORIZON):
+                td_rows.append(
+                    (pd.Timestamp(iss) + pd.Timedelta(days=h + 1), float(y_true[i, h]), float(pred["p50"][i, h]))
+                )
+        l200_df = pd.DataFrame(td_rows, columns=["target_ts", "observed", "pred"])
+        for pname, start_s, end_s in (
+            ("drought_2022", "2022-06-01", "2022-10-31"),
+            ("wet_2024", "2024-01-01", "2024-12-31"),
+        ):
+            s_l = l200_df[(l200_df["target_ts"] >= start_s) & (l200_df["target_ts"] <= end_s)]
+            if len(s_l) >= 10:
+                stress_raw[pname]["regional_lstm_200"]["kge"].append(metrics.kge(s_l["observed"], s_l["pred"]))
+                stress_raw[pname]["regional_lstm_200"]["kge_sqrt"].append(_kge_sqrt(s_l["observed"].to_numpy(), s_l["pred"].to_numpy()))
+                stress_raw[pname]["regional_lstm_200"]["mae"].append(metrics.mae(s_l["observed"], s_l["pred"]))
+            s_h = sub_h[(sub_h["target_ts"] >= start_s) & (sub_h["target_ts"] <= end_s)]
+            if len(s_h) >= 10:
+                o_s = s_h["observed"].to_numpy(dtype=np.float64)
+                for sm in ("ensemble_3fam_global", "gr6j_assimilated", "gr6j_cemaneige"):
+                    p_s = s_h[f"{sm}_p50"].to_numpy(dtype=np.float64)
+                    stress_raw[pname][sm]["kge"].append(metrics.kge(o_s, p_s))
+                    stress_raw[pname][sm]["kge_sqrt"].append(_kge_sqrt(o_s, p_s))
+                    stress_raw[pname][sm]["mae"].append(metrics.mae(o_s, p_s))
+
+    def _med(vals: list[float]) -> float | None:
+        fin = [v for v in vals if math.isfinite(v)]
+        return round(float(np.median(fin)), 4) if fin else None
+
+    kge_sqrt_by_model = {m: _med(v) for m, v in kge_sqrt_lists.items()}
+    climate_stress_test = {
+        pname: {
+            sm: {
+                "kge": _med(stress_raw[pname][sm]["kge"]),
+                "kge_sqrt": _med(stress_raw[pname][sm]["kge_sqrt"]),
+                "mae": _med(stress_raw[pname][sm]["mae"]),
+            }
+            for sm in stress_models
+        }
+        for pname in ("drought_2022", "wet_2024")
+    }
 
     reliability: dict[str, Any] = {
         "bench30_nwp": _compute_reliability_block(b30_preds, b30_metas, test_issues),
@@ -201,11 +274,15 @@ def main() -> None:
         "test_window": f"{protocol.TEST_START} to {protocol.TEST_END}",
         "exceedance_pcts": list(EXCEEDANCE_PCTS),
         "reliability": reliability,
+        "kge_sqrt_by_model": kge_sqrt_by_model,
+        "climate_stress_test": climate_stress_test,
         "fdc_by_station": fdc_by_station,
     }
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(report, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"Wrote {OUT_PATH} ({OUT_PATH.stat().st_size / 1024:.1f} KB)", flush=True)
+    print("  KGE(sqrt) 30 basins NWP:", kge_sqrt_by_model)
+    print("  Climate stress test:", json.dumps(climate_stress_test))
     for cohort, cdata in reliability.items():
         print(f"  [{cohort}] Crise Q05 BSS:", {k: v["bss"] for k, v in cdata["crise_q05"].items()})
         print(f"  [{cohort}] AR+   Q10 BSS:", {k: v["bss"] for k, v in cdata["ar_q10"].items()})

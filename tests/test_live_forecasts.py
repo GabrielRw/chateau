@@ -532,3 +532,17 @@ def test_hydro_diagnostics_schema_and_live_verification(tmp_path: Path):
     agr = _compute_neural_physical_agreement(live, stations, 1, "seasonal")
     assert agr["total"] == 30
     assert agr["exact"] + agr["close"] + agr["divergent"] == 30
+
+
+def test_vcn_and_diagnostics_stress_test():
+    from views.benchmark import _compute_vcn
+
+    assert _compute_vcn([5.0, 4.0, 3.0, 2.0, 1.0, 3.0], 3) == 2.0
+    assert _compute_vcn([1.0, 2.0], 3) is None
+
+    diag = json.loads(
+        (REPO_ROOT / "benchmark" / "multi_basin" / "results" / "hydro_diagnostics.json").read_text(encoding="utf-8")
+    )
+    assert diag["kge_sqrt_by_model"]["regional_lstm_200"] > 0.85
+    assert diag["climate_stress_test"]["drought_2022"]["regional_lstm_200"]["kge"] > 0.5
+    assert diag["climate_stress_test"]["wet_2024"]["regional_lstm_200"]["kge"] > 0.7

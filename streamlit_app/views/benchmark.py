@@ -20,6 +20,7 @@ from views.map import (
     load_france_geo_layers,
     satellite_map_style_url,
 )
+from model.hydro.features import lyne_hollick_baseflow
 
 BENCHMARK_DIR = Path(__file__).resolve().parents[2] / "benchmark" / "multi_basin"
 
@@ -967,6 +968,53 @@ def _build_backtest_90d_drought_snapshot(
     return snap, td
 
 
+def _compute_vcn(values: list[float | None] | np.ndarray, window: int) -> float | None:
+    """Minimum `window` day rolling mean discharge (e.g. VCN3 or VCN10)."""
+    arr = np.array(
+        [float(x) if (x is not None and math.isfinite(float(x))) else np.nan for x in values],
+        dtype=np.float64,
+    )
+    if arr.size < window or np.all(~np.isfinite(arr)):
+        return None
+    s = pd.Series(arr).rolling(window=window, min_periods=window).mean()
+    fin = s.dropna()
+    return float(fin.min()) if not fin.empty else None
+
+
+def _render_vcn_strip(
+    p50_14d: list[float | None],
+    p50_90d: list[float | None] | None,
+    station_meta: dict[str, Any] | None,
+) -> None:
+    vcn3_14 = _compute_vcn(p50_14d[:14], 3)
+    vcn10_14 = _compute_vcn(p50_14d[:14], 10)
+    vcn3_90 = _compute_vcn(p50_90d, 3) if p50_90d else None
+    vcn10_90 = _compute_vcn(p50_90d, 10) if p50_90d else None
+    q05_ref = (station_meta or {}).get("q05_train")
+    c1, c2, c3 = st.columns(3)
+    c1.metric(
+        "Forecast VCN3 (14d)",
+        f"{vcn3_14:.2f} m³/s" if vcn3_14 is not None else "n/a",
+        f"90d: {vcn3_90:.2f} m³/s" if vcn3_90 is not None else None,
+        delta_color="off",
+        border=True,
+    )
+    c2.metric(
+        "Forecast VCN10 (14d)",
+        f"{vcn10_14:.2f} m³/s" if vcn10_14 is not None else "n/a",
+        f"90d: {vcn10_90:.2f} m³/s" if vcn10_90 is not None else None,
+        delta_color="off",
+        border=True,
+    )
+    c3.metric(
+        "Historical Q05 ref",
+        f"{float(q05_ref):.2f} m³/s" if q05_ref is not None else "n/a",
+        "2012 to 2019 baseline",
+        delta_color="off",
+        border=True,
+    )
+
+
 def _render_backtest_90d_hydrograph(
     selected_id: str,
     bt_90d_payload: dict[str, Any],
@@ -996,10 +1044,11 @@ def _render_backtest_90d_hydrograph(
     nwp_days = int(bt_90d_payload.get("nwp_days", 14))
     if show_heading:
         st.subheader(f"90 day backtest replay (issued {issue_date})", anchor=False)
-    c1, c2, c3, c_scale = st.columns([1.0, 1.2, 1.15, 1.0])
+    c1, c2, c3, c4, c_scale = st.columns([0.95, 1.05, 1.1, 1.25, 1.0])
     show_clim = c1.checkbox("Climatology", value=True, key="bt90_show_clim")
-    show_band = c2.checkbox("p10 to p90 band", value=True, key="bt90_show_band")
-    show_thresh = c3.checkbox("Monthly Q05 / Q25", value=True, key="bt90_show_thresh")
+    show_band = c2.checkbox("p10 to p90", value=True, key="bt90_show_band")
+    show_thresh = c3.checkbox("Q05 / Q25", value=True, key="bt90_show_thresh")
+    show_bf = c4.checkbox("Baseflow (LH)", value=False, key="bt90_show_bf")
     y_scale_label = (
         c_scale.segmented_control(
             "Y scale",
@@ -1019,6 +1068,7 @@ def _render_backtest_90d_hydrograph(
     d14_lbl = "Days 1 to 14 (obs)"
     esp_lbl = "Days 15 to 90 (ESP)"
     clim_lbl = "Climatology"
+    bf_lbl = "Baseflow (LH)"
     band_lbl = "p10 to p90 band"
     q05_lbl = "Monthly Q05"
     q25_lbl = "Monthly Q25"
@@ -1045,19 +1095,26 @@ def _render_backtest_90d_hydrograph(
     if len(fcst_dates) > nwp_days and len(p50s) > nwp_days and p50s[nwp_days - 1] is not None:
         line_rows.append({"date": str(fcst_dates[nwp_days - 1]), "flow": _safe(float(p50s[nwp_days - 1])), "series": esp_lbl})
 
+    thresh_rows: list[dict[str, Any]] = []
     monthly_q = (station_meta or {}).get("monthly_q") or {}
     if show_thresh and monthly_q:
         for d_str in fcst_dates:
             m_key = str(int(str(d_str).split("-")[1]))
             mv = monthly_q.get(m_key)
             if mv and len(mv) >= 4:
-                line_rows.append({"date": str(d_str), "flow": _safe(float(mv[0])), "series": q05_lbl})
-                line_rows.append({"date": str(d_str), "flow": _safe(float(mv[3])), "series": q25_lbl})
+                thresh_rows.append({"date": str(d_str), "flow": _safe(float(mv[0])), "series": q05_lbl})
+                thresh_rows.append({"date": str(d_str), "flow": _safe(float(mv[3])), "series": q25_lbl})
 
-    color_domain = [obs_lbl, d14_lbl, esp_lbl, clim_lbl, q05_lbl, q25_lbl, band_lbl]
-    color_range = ["#22D3EE", "#A855F7", "#F59E0B", "#94A3B8", "#EF4444", "#CBD5E1", "#F59E0B"]
-    dash_domain = [obs_lbl, d14_lbl, esp_lbl, clim_lbl, q05_lbl, q25_lbl]
-    dash_range = [[1, 0], [1, 0], [1, 0], [5, 4], [4, 3], [4, 3]]
+    if show_bf:
+        bf_vals = lyne_hollick_baseflow(p50s)
+        for d_str, bv in zip(fcst_dates, bf_vals):
+            if math.isfinite(float(bv)):
+                line_rows.append({"date": str(d_str), "flow": _safe(float(bv)), "series": bf_lbl})
+
+    color_domain = [obs_lbl, d14_lbl, esp_lbl, clim_lbl, bf_lbl, q05_lbl, q25_lbl, band_lbl]
+    color_range = ["#22D3EE", "#A855F7", "#F59E0B", "#94A3B8", "#14B8A6", "#EF4444", "#CBD5E1", "#F59E0B"]
+    dash_domain = [obs_lbl, d14_lbl, esp_lbl, clim_lbl, bf_lbl, q05_lbl, q25_lbl]
+    dash_range = [[1, 0], [1, 0], [1, 0], [5, 4], [2, 2], [4, 3], [4, 3]]
 
     flow_title = "River flow (m³/s, log)" if use_log else "River flow (m³/s)"
     y_scale = alt.Scale(type="log", zero=False) if use_log else alt.Scale(zero=False)
@@ -1076,6 +1133,22 @@ def _render_backtest_90d_hydrograph(
                 y=alt.Y("p10:Q", title=flow_title, scale=y_scale),
                 y2="p90:Q",
                 color=color_enc,
+            )
+        )
+    if thresh_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=thresh_rows))
+            .mark_line(strokeWidth=1.5, interpolate="step-after", clip=True)
+            .encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", tickCount=10)),
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
+                color=color_enc,
+                strokeDash=alt.StrokeDash("series:N", scale=alt.Scale(domain=dash_domain, range=dash_range), legend=None),
+                tooltip=[
+                    alt.Tooltip("date:T", title="Date"),
+                    alt.Tooltip("series:N", title="Threshold"),
+                    alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+                ],
             )
         )
     if line_rows:
@@ -1337,6 +1410,85 @@ def _render_reliability_and_bss_section(diag: dict[str, Any]) -> None:
             )
         )
         st.altair_chart((diag_line + pts).properties(width="container", height=270), width="stretch")
+
+
+def _render_climate_stress_and_kge_sqrt_section(diag: dict[str, Any]) -> None:
+    ks = diag.get("kge_sqrt_by_model") or {}
+    st_test = diag.get("climate_stress_test") or {}
+    if not ks and not st_test:
+        return
+    st.subheader("KGE(sqrt(Q)) and climate contrast stress test", anchor=False)
+    st.caption(
+        "Reports balanced KGE(sqrt(Q)) (standard airGR calibration objective) across 2022 to 2025 "
+        "archived NWP, plus a differential climate contrast test comparing the historic Summer 2022 "
+        "drought against the wet 2024 year."
+    )
+    rows = []
+    for m_key in (
+        "regional_lstm_200",
+        "ensemble_3fam_global",
+        "regional_lstm",
+        "timestral_28m_seq_more_win_no_noise",
+        "hybrid_gr6j_residual",
+        "gr6j_assimilated",
+        "gr6j_cemaneige",
+    ):
+        if m_key not in ks:
+            continue
+        d22 = (st_test.get("drought_2022") or {}).get(m_key) or {}
+        w24 = (st_test.get("wet_2024") or {}).get(m_key) or {}
+        rows.append(
+            {
+                "Model": MODEL_LABELS.get(m_key, m_key),
+                "KGE(sqrt) 2022 to 2025": round(float(ks[m_key]), 3) if ks[m_key] is not None else None,
+                "2022 Drought KGE": round(float(d22["kge"]), 3) if d22.get("kge") is not None else None,
+                "2022 Drought KGE(sqrt)": round(float(d22["kge_sqrt"]), 3) if d22.get("kge_sqrt") is not None else None,
+                "2024 Wet KGE": round(float(w24["kge"]), 3) if w24.get("kge") is not None else None,
+                "2024 Wet KGE(sqrt)": round(float(w24["kge_sqrt"]), 3) if w24.get("kge_sqrt") is not None else None,
+            }
+        )
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption(
+        "Note: archived daily hydrographs for ensemble and GR6J cover 2024 to 2025 only, so "
+        "Summer 2022 drought cells are shown for Regional LSTM 200 where 2022 to 2025 forecasts were saved."
+    )
+
+
+def _render_scientific_references_card() -> None:
+    with st.container(border=True):
+        st.markdown("**Scientific references and reproducibility**")
+        st.markdown(
+            "* **CAMELS-FR dataset:** Delaigue, O., Guimarães, G. M., Brigode, P., Génot, B., "
+            "Perrin, C., Soubeyroux, J. M., Janet, B., Addor, N., and Andréassian, V. (2025). "
+            "*Earth System Science Data*, 17, 1461 to 1485.\n"
+            "* **PREMHYCE operational platform:** Tilmant, F., Bourgin, F., François, D., Le Lay, M., "
+            "Perrin, C., Rousset, F., Vergnes, J. P., Willemet, J. M., Magand, C., and Morel, M. (2023). "
+            "*Sciences Eaux & Territoires*, 42, 17 to 21.\n"
+            "* **Low and high flow spell transitions (Lyne Hollick baseflow):** Guimarães, G. M., "
+            "Ramos, M. H., and Pechlivanidis, I. (2026). *Hydrology and Earth System Sciences*, 30, 4245 to 4269.\n"
+            "* **Ensemble streamflow assimilation and post processing:** Thirel, G. et al. (2010), "
+            "*HESS*, 14, 1623 to 1637; Bourgin, F., Ramos, M. H., Thirel, G., and Andréassian, V. (2014), "
+            "*Journal of Hydrology*, 519, 2775 to 2784.\n"
+            "* **License separation:** `model/hydro/` (Regional LSTM, snow/PET features, Lyne Hollick filter) "
+            "is 100% MIT clean with zero imports of GPL 2 `airGR` / `benchmark.gr6j_cemaneige`."
+        )
+        d1, d2, d3 = st.columns(3)
+        for col, fname, label in (
+            (d1, "summary.json", "Download summary.json"),
+            (d2, "zero_shot_pub_eval.json", "Download PUB 40 JSON"),
+            (d3, "hydro_diagnostics.json", "Download diagnostics JSON"),
+        ):
+            fpath = BENCHMARK_DIR / "results" / fname
+            if fpath.is_file():
+                col.download_button(
+                    label,
+                    data=fpath.read_bytes(),
+                    file_name=fname,
+                    mime="application/json",
+                    width="stretch",
+                    key=f"dl_ref_{fname}",
+                )
 
 
 def _render_live_verification_card(ledger: dict[str, Any]) -> None:
@@ -1673,10 +1825,11 @@ def _render_live_station_hydrograph_90d(
     n_mem = int(live_90d_payload.get("ensemble_members", 11))
     is_seas5 = w_src == "ecmwf_seas5"
 
-    c1, c2, c3, c_scale = st.columns([1.0, 1.3, 1.15, 1.0])
+    c1, c2, c3, c4, c_scale = st.columns([0.95, 1.05, 1.1, 1.25, 1.0])
     show_obs = c1.checkbox("Observed (30d)", value=True, key="live90_show_obs")
-    show_band = c2.checkbox("p10 to p90 spread", value=True, key="live90_show_band")
-    show_thresh = c3.checkbox("Monthly Q05 / Q25", value=True, key="live90_show_thresh")
+    show_band = c2.checkbox("p10 to p90", value=True, key="live90_show_band")
+    show_thresh = c3.checkbox("Q05 / Q25", value=True, key="live90_show_thresh")
+    show_bf = c4.checkbox("Baseflow (LH)", value=False, key="live90_show_bf")
     y_scale_label = (
         c_scale.segmented_control(
             "Y scale",
@@ -1695,6 +1848,7 @@ def _render_live_station_hydrograph_90d(
     obs_lbl = "Observed (Hub'Eau)"
     nwp_lbl = "Days 1 to 14 (NWP)"
     esp_lbl = "Days 15 to 90 (SEAS5)" if is_seas5 else "Days 15 to 90 (ESP)"
+    bf_lbl = "Baseflow (LH)"
     nwp_band_lbl = "NWP p10 to p90"
     esp_band_lbl = f"SEAS5 {n_mem}m band" if is_seas5 else "ESP band"
     q05_lbl = "Monthly Q05"
@@ -1732,19 +1886,26 @@ def _render_live_station_hydrograph_90d(
             {"date": str(fcst_dates[nwp_days - 1]), "flow": _safe(float(p50s[nwp_days - 1])), "series": esp_lbl}
         )
 
+    thresh_rows: list[dict[str, Any]] = []
     monthly_q = (station_meta or {}).get("monthly_q") or {}
     if show_thresh and monthly_q:
         for d_str in fcst_dates:
             m_key = str(int(str(d_str).split("-")[1]))
             mv = monthly_q.get(m_key)
             if mv and len(mv) >= 4:
-                line_rows.append({"date": str(d_str), "flow": _safe(float(mv[0])), "series": q05_lbl})
-                line_rows.append({"date": str(d_str), "flow": _safe(float(mv[3])), "series": q25_lbl})
+                thresh_rows.append({"date": str(d_str), "flow": _safe(float(mv[0])), "series": q05_lbl})
+                thresh_rows.append({"date": str(d_str), "flow": _safe(float(mv[3])), "series": q25_lbl})
 
-    color_domain = [obs_lbl, nwp_lbl, esp_lbl, q05_lbl, q25_lbl, nwp_band_lbl, esp_band_lbl]
-    color_range = ["#22D3EE", "#A855F7", "#F59E0B", "#EF4444", "#94A3B8", "#A855F7", "#F59E0B"]
-    dash_domain = [obs_lbl, nwp_lbl, esp_lbl, q05_lbl, q25_lbl]
-    dash_range = [[1, 0], [1, 0], [1, 0], [4, 3], [4, 3]]
+    if show_bf:
+        bf_vals = lyne_hollick_baseflow(p50s)
+        for d_str, bv in zip(fcst_dates, bf_vals):
+            if math.isfinite(float(bv)):
+                line_rows.append({"date": str(d_str), "flow": _safe(float(bv)), "series": bf_lbl})
+
+    color_domain = [obs_lbl, nwp_lbl, esp_lbl, bf_lbl, q05_lbl, q25_lbl, nwp_band_lbl, esp_band_lbl]
+    color_range = ["#22D3EE", "#A855F7", "#F59E0B", "#14B8A6", "#EF4444", "#94A3B8", "#A855F7", "#F59E0B"]
+    dash_domain = [obs_lbl, nwp_lbl, esp_lbl, bf_lbl, q05_lbl, q25_lbl]
+    dash_range = [[1, 0], [1, 0], [1, 0], [2, 2], [4, 3], [4, 3]]
 
     flow_title = "River flow (m³/s, log)" if use_log else "River flow (m³/s)"
     y_scale = alt.Scale(type="log", zero=False) if use_log else alt.Scale(zero=False)
@@ -1764,6 +1925,22 @@ def _render_live_station_hydrograph_90d(
                 y=alt.Y("p10:Q", title=flow_title, scale=y_scale),
                 y2="p90:Q",
                 color=color_enc,
+            )
+        )
+    if thresh_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=thresh_rows))
+            .mark_line(strokeWidth=1.5, interpolate="step-after", clip=True)
+            .encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", tickCount=10)),
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
+                color=color_enc,
+                strokeDash=alt.StrokeDash("series:N", scale=alt.Scale(domain=dash_domain, range=dash_range), legend=None),
+                tooltip=[
+                    alt.Tooltip("date:T", title="Date"),
+                    alt.Tooltip("series:N", title="Threshold"),
+                    alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+                ],
             )
         )
     if line_rows:
@@ -1858,6 +2035,9 @@ def _render_live_station_hydrograph(
             _render_live_station_hydrograph_90d(
                 selected_id, live_payload, live_90d_payload, station_meta=station_meta
             )
+            p50_14 = ((entry.get("forecasts") or {}).get("regional_lstm") or {}).get("p50") or []
+            p50_90 = ((live_90d_payload.get("stations") or {}).get(selected_id) or {}).get("p50") or []
+            _render_vcn_strip(p50_14, p50_90, station_meta)
             return
 
     issued_at = str(live_payload.get("issued_at", ""))
@@ -2088,6 +2268,10 @@ def _render_live_station_hydrograph(
     if isinstance(vig, dict) and vig.get("level"):
         zone_txt = f" ({vig['zone']})" if vig.get("zone") else ""
         meta_parts.append(f"Official VigiEau decree: **{vig['level']}**{zone_txt}")
+    p50_14_v = (forecasts_map.get("regional_lstm") or {}).get("p50") or []
+    p50_90_v = ((live_90d_payload or {}).get("stations") or {}).get(selected_id, {}).get("p50")
+    if p50_14_v:
+        _render_vcn_strip(p50_14_v, p50_90_v, station_meta)
     else:
         meta_parts.append("Official VigiEau: Aucun arrêté")
     if band_models:
@@ -3059,6 +3243,7 @@ def RenderBenchmark() -> None:
         hydro_diag = load_hydro_diagnostics()
         if hydro_diag is not None:
             _render_reliability_and_bss_section(hydro_diag)
+            _render_climate_stress_and_kge_sqrt_section(hydro_diag)
 
         live_ledger = load_live_verification_ledger()
         if live_ledger is not None:
@@ -3158,6 +3343,8 @@ def RenderBenchmark() -> None:
                 {"PR": "#28", "Experiment": "Rank 8 LoRA v2 (512d, hydro covariates)", "NWP KGE": 0.808, "NWP CRPS": 0.275, "Low KGE": 0.671, "Obs KGE": 0.854},
             ]
             st.dataframe(pd.DataFrame(ablation_rows), hide_index=True, width="stretch")
+
+        _render_scientific_references_card()
 
     with explorer_tab:
         piv_kge = mode_df.pivot(index="station_id", columns="model", values="kge")

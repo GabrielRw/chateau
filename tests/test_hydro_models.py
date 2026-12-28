@@ -583,3 +583,86 @@ def test_pack_hydro_batch_supports_three_covariates():
     assert not bool(kmask[rids == 0].any().item())
     assert bool(kmask[rids == 2, :horizon].all().item())
     assert not bool(kmask[rids == 2, horizon:].any().item())
+
+
+def test_static_features_v2_and_deterministic_roundtrip(tmp_path: Path):
+    from model.hydro.features import STATIC_FEATURE_NAMES, STATIC_FEATURE_NAMES_V2, extract_static_vector
+
+    meta = {
+        "area_km2": 243.9,
+        "lat": 48.5,
+        "lon": -2.6,
+        "elev_median_m": 120.0,
+        "elev_range_m": 200.0,
+        "slope_mean": 3.5,
+        "aridity": 0.55,
+        "forest_frac": 0.15,
+        "karst_frac": 0.0,
+        "urban_frac": 0.05,
+        "bfi": 0.62,
+        "snow_frac": 0.02,
+        "dam_influence": 1.5,
+        "q_mean_train": 2.4,
+        "q20_train": 0.6,
+        "hypso": [40.0, 70.0, 100.0, 120.0, 150.0, 190.0, 240.0],
+    }
+    vec_v1 = extract_static_vector(meta)
+    vec_v2 = extract_static_vector(meta, feature_names=STATIC_FEATURE_NAMES_V2)
+    assert vec_v1.shape == (len(STATIC_FEATURE_NAMES),)
+    assert vec_v2.shape == (len(STATIC_FEATURE_NAMES_V2),) == (17,)
+    assert np.all(np.isfinite(vec_v2))
+    assert np.isclose(vec_v2[STATIC_FEATURE_NAMES_V2.index("hypso_iqr_m")], 120.0)
+    assert np.isclose(vec_v2[STATIC_FEATURE_NAMES_V2.index("q20_ratio")], 0.25)
+    assert np.isclose(
+        vec_v2[STATIC_FEATURE_NAMES_V2.index("specific_runoff_mm")],
+        2.4 * 86.4 / 243.9,
+    )
+
+    # Fit tiny V2 model with mass balance loss, verify save/load and determinism.
+    horizon = 14
+    seq_len = 30
+    rng = np.random.default_rng(17)
+    dates = pd.date_range("2020-01-01", periods=160, freq="D")
+    df = pd.DataFrame(
+        {
+            "flow_m3s": np.maximum(0.2, 2.0 + rng.normal(0.0, 0.3, len(dates))),
+            "precip_obs": np.maximum(0.0, rng.gamma(1.5, 2.0, len(dates))),
+            "temp_obs": 12.0 + rng.normal(0.0, 4.0, len(dates)),
+        },
+        index=dates,
+    )
+    model = RegionalLSTMForecaster(
+        hidden_size=16,
+        num_layers=1,
+        dropout=0.0,
+        seq_len=seq_len,
+        horizon=horizon,
+        static_feature_names=STATIC_FEATURE_NAMES_V2,
+    )
+    model.fit(
+        {"s1": df},
+        {"s1": meta},
+        train_start="2020-02-15",
+        train_end="2020-04-30",
+        val_start="2020-05-01",
+        val_end="2020-06-05",
+        seq_len=seq_len,
+        horizon=horizon,
+        stride_days=7,
+        epochs=2,
+        batch_size=8,
+        bias_weight=0.15,
+        device="cpu",
+        seed=5,
+    )
+    ckpt = tmp_path / "regional_v2.pt"
+    model.save(ckpt)
+    loaded = RegionalLSTMForecaster.load(ckpt)
+    assert loaded.static_feature_names == STATIC_FEATURE_NAMES_V2
+
+    issues = [date(2020, 5, 10)]
+    pred_a = loaded.predict(df, meta, issues, horizon=horizon, weather_mode="observed", device="cpu")
+    pred_b = loaded.predict(df, meta, issues, horizon=horizon, weather_mode="observed", device="cpu")
+    assert np.allclose(pred_a["p50"], pred_b["p50"], atol=1e-7)
+    assert np.all(pred_a["p10"] <= pred_a["p50"])
+    assert np.all(pred_a["p50"] <= pred_a["p90"])

@@ -26,6 +26,7 @@ import torch
 from benchmark.multi_basin import dataset, metrics, protocol
 from benchmark.multi_basin.run_live_forecasts import fetch_hubeau_flow
 from model.hydro import RegionalLSTMForecaster
+from model.hydro.features import STATIC_FEATURE_NAMES_V2
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BENCHMARK_DIR = Path(__file__).resolve().parent
@@ -316,6 +317,7 @@ def main() -> None:
         dropout=0.15,
         seq_len=180,
         horizon=protocol.HORIZON,
+        static_feature_names=STATIC_FEATURE_NAMES_V2,
     )
     train_hist = model.fit(
         frames,
@@ -330,6 +332,7 @@ def main() -> None:
         epochs=20,
         batch_size=512,
         lr=1.5e-3,
+        bias_weight=0.15,
         device=device,
         seed=42,
     )

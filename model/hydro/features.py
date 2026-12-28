@@ -31,6 +31,26 @@ STATIC_FEATURE_NAMES: tuple[str, ...] = (
     "q20_train",
 )
 
+STATIC_FEATURE_NAMES_V2: tuple[str, ...] = (
+    "log_area_km2",
+    "lat",
+    "lon",
+    "elev_median_m",
+    "elev_range_m",
+    "slope_mean",
+    "aridity",
+    "forest_frac",
+    "karst_frac",
+    "urban_frac",
+    "bfi",
+    "snow_frac",
+    "dam_influence",
+    "log_q_mean_train",
+    "q20_ratio",
+    "specific_runoff_mm",
+    "hypso_iqr_m",
+)
+
 EMA_SPANS: tuple[int, ...] = (7, 30, 90, 180)
 
 
@@ -219,17 +239,48 @@ def _safe_float(value: object, default: float = 0.0) -> float:
     return num if math.isfinite(num) else default
 
 
-def extract_static_vector(meta: Mapping[str, object]) -> np.ndarray:
+def _compute_hypso_iqr(hypso: object, fallback_range: float) -> float:
+    if hypso is None:
+        return fallback_range
+    raw = np.asarray(hypso, dtype=np.float64).ravel()
+    finite = raw[np.isfinite(raw)]
+    if finite.size >= 4:
+        sorted_h = np.sort(finite)
+        return float(sorted_h[-2] - sorted_h[1])
+    return fallback_range
+
+
+def extract_static_vector(
+    meta: Mapping[str, object],
+    feature_names: tuple[str, ...] | list[str] = STATIC_FEATURE_NAMES,
+) -> np.ndarray:
     """Extract a fixed length finite float64 static catchment feature vector."""
     values: list[float] = []
-    for name in STATIC_FEATURE_NAMES:
+    q_mean = _safe_float(meta.get("q_mean_train"), float("nan"))
+    q20 = _safe_float(meta.get("q20_train"), float("nan"))
+    area = _safe_float(meta.get("area_km2"), float("nan"))
+    elev_range = _safe_float(meta.get("elev_range_m"), 0.0)
+
+    for name in feature_names:
         if name == "log_area_km2":
-            if "area_km2" in meta and meta["area_km2"] is not None:
-                area = _safe_float(meta.get("area_km2"), float("nan"))
-                if math.isfinite(area):
-                    values.append(math.log1p(max(area, 0.0)))
-                    continue
-            values.append(_safe_float(meta.get("log_area_km2"), 0.0))
+            if math.isfinite(area):
+                values.append(math.log1p(max(area, 0.0)))
+            else:
+                values.append(_safe_float(meta.get("log_area_km2"), 0.0))
+        elif name == "log_q_mean_train":
+            values.append(math.log1p(max(q_mean, 0.0)) if math.isfinite(q_mean) else 0.0)
+        elif name == "q20_ratio":
+            if math.isfinite(q20) and math.isfinite(q_mean) and q_mean > 0.0:
+                values.append(max(q20, 0.0) / max(q_mean, 1e-4))
+            else:
+                values.append(0.2)
+        elif name == "specific_runoff_mm":
+            if math.isfinite(q_mean) and math.isfinite(area) and area > 0.0:
+                values.append(max(q_mean, 0.0) * 86.4 / max(area, 1.0))
+            else:
+                values.append(0.0)
+        elif name == "hypso_iqr_m":
+            values.append(_compute_hypso_iqr(meta.get("hypso"), elev_range))
         else:
             values.append(_safe_float(meta.get(name), 0.0))
     return np.asarray(values, dtype=np.float64)

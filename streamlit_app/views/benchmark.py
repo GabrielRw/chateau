@@ -855,6 +855,162 @@ def load_live_forecasts() -> dict[str, Any] | None:
         return None
 
 
+@st.cache_data(show_spinner=False)
+def _load_zero_shot_pub_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "zero_shot_pub_eval.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_zero_shot_pub_eval() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "zero_shot_pub_eval.json"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_zero_shot_pub_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+def _render_zero_shot_pub_section(pub_eval: dict[str, Any]) -> None:
+    n_pub = int(pub_eval.get("n_pub_stations", 0))
+    ov = pub_eval.get("overall_median_observed") or {}
+    m200 = ov.get("regional_lstm_200") or {}
+    m30 = ov.get("regional_lstm_30") or {}
+
+    b200_vals = [
+        float(r["bias_ratio"])
+        for r in (pub_eval.get("per_station_regional_lstm_200") or [])
+        if r.get("bias_ratio") is not None and math.isfinite(float(r["bias_ratio"]))
+    ]
+    b30_vals = [
+        float(r["bias_ratio"])
+        for r in (pub_eval.get("per_station_regional_lstm_30") or [])
+        if r.get("bias_ratio") is not None and math.isfinite(float(r["bias_ratio"]))
+    ]
+    bias200 = float(np.median(b200_vals)) if b200_vals else None
+    bias30 = float(np.median(b30_vals)) if b30_vals else None
+
+    st.subheader(
+        f"Zero shot validation on {n_pub} unseen basins (PUB, 2022 to 2025)",
+        anchor=False,
+    )
+    st.caption(
+        "Out of sample spatial test on stations outside the 200 training basins using "
+        "deterministic global weights (no per station calibration) and exact coordinate "
+        "observed archive weather."
+    )
+
+    def _fmt_delta(a: float | None, b: float | None, suffix: str = "") -> str | None:
+        if a is None or b is None:
+            return None
+        return f"{a - b:+.3f}{suffix} vs LSTM 30"
+
+    c1, c2, c3, c4 = st.columns(4)
+    kge200, kge30 = m200.get("kge"), m30.get("kge")
+    lkge200, lkge30 = m200.get("low_kge"), m30.get("low_kge")
+    cov200, cov30 = m200.get("coverage_80"), m30.get("coverage_80")
+    c1.metric(
+        "Unseen KGE",
+        f"{kge200:.3f}" if kge200 is not None else "n/a",
+        _fmt_delta(kge200, kge30),
+    )
+    c2.metric(
+        "Unseen low flow KGE",
+        f"{lkge200:.3f}" if lkge200 is not None else "n/a",
+        _fmt_delta(lkge200, lkge30),
+    )
+    c3.metric(
+        "80% interval coverage",
+        f"{cov200 * 100:.1f}%" if cov200 is not None else "n/a",
+        f"{(cov200 - cov30) * 100:+.1f} pp vs LSTM 30"
+        if (cov200 is not None and cov30 is not None)
+        else None,
+    )
+    c4.metric(
+        "Median flow bias",
+        f"{bias200:.3f}" if bias200 is not None else "n/a",
+        _fmt_delta(bias200, bias30),
+    )
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Performance by regime and basin area**")
+        breakdown = pub_eval.get("breakdown_regional_lstm_200") or {}
+        rows: list[dict[str, Any]] = []
+        for reg, stats in (breakdown.get("by_regime") or {}).items():
+            rows.append(
+                {
+                    "Group": REGIME_LABELS.get(reg, reg),
+                    "n": stats.get("n"),
+                    "KGE": stats.get("kge"),
+                    "Low KGE": stats.get("low_kge"),
+                    "log NSE": stats.get("log_nse"),
+                    "Cov 80%": f"{stats['coverage_80'] * 100:.1f}%"
+                    if stats.get("coverage_80") is not None
+                    else "n/a",
+                }
+            )
+        area_labels = {
+            "<50 km2": "Small (<50 km²)",
+            "50-500 km2": "Medium (50 to 500 km²)",
+            "500-2000 km2": "Large (500 to 2,000 km²)",
+            ">2000 km2": "Major (>2,000 km²)",
+        }
+        for bucket in ("<50 km2", "50-500 km2", "500-2000 km2", ">2000 km2"):
+            stats = (breakdown.get("by_area_bucket") or {}).get(bucket)
+            if not stats:
+                continue
+            rows.append(
+                {
+                    "Group": area_labels.get(bucket, bucket),
+                    "n": stats.get("n"),
+                    "KGE": stats.get("kge"),
+                    "Low KGE": stats.get("low_kge"),
+                    "log NSE": stats.get("log_nse"),
+                    "Cov 80%": f"{stats['coverage_80'] * 100:.1f}%"
+                    if stats.get("coverage_80") is not None
+                    else "n/a",
+                }
+            )
+        if rows:
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+    with right:
+        st.markdown("**Summer 2022 & 2023 Crise (Q05) hit rates (Jun to Oct)**")
+        drought_audit = (
+            (pub_eval.get("drought_hit_rate_audit") or {})
+            .get("pub_unseen_observed", {})
+            .get("summer_2022_2023", {})
+            .get("crise_q05", {})
+        )
+        drows: list[dict[str, Any]] = []
+        for lead in ("+1d", "+7d", "+14d"):
+            m = drought_audit.get(lead)
+            if not m:
+                continue
+            drows.append(
+                {
+                    "Lead": lead,
+                    "Events": m.get("n_events"),
+                    "TP / FP / FN": f"{m.get('tp', 0)} / {m.get('fp', 0)} / {m.get('fn', 0)}",
+                    "Precision": m.get("precision"),
+                    "Recall": m.get("recall"),
+                    "CSI": m.get("csi"),
+                }
+            )
+        if drows:
+            st.dataframe(pd.DataFrame(drows), hide_index=True, width="stretch")
+
+    st.caption(
+        "Caveats: this spatial test uses exact coordinate observed archive weather rather than "
+        "archived NWP. All large mainstems above 5,000 km² were included in training and no active "
+        "unseen Mediterranean stations remained after filtering. Small headwaters under 50 km², "
+        "alpine snow basins, and a few karst rivers remain the hardest zero shot cases."
+    )
+
+
 def _build_live_drought_snapshot(
     live_payload: dict[str, Any],
     lead_day: int,
@@ -2089,6 +2245,10 @@ def RenderBenchmark() -> None:
             hydro_df = load_backtest_hydrographs()
             if hydro_df is not None:
                 _render_lead_day_skill(hydro_df)
+
+        pub_eval = load_zero_shot_pub_eval()
+        if pub_eval is not None:
+            _render_zero_shot_pub_section(pub_eval)
 
         st.subheader("Where each model wins and methodological caveats", anchor=False)
         st.dataframe(

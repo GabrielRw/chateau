@@ -398,6 +398,7 @@ def build_benchmark_map_deck(
         tooltip_line2 = ""
         tooltip_line3 = ""
         tooltip_line4 = ""
+        tooltip_line5 = ""
         if color_mode == "drought":
             snap = (drought_snapshot or {}).get(sid, {})
             flow_val = snap.get("flow")
@@ -452,6 +453,17 @@ def build_benchmark_map_deck(
             tooltip_line2 = f"Risk split: {' · '.join(prob_items)}" if prob_items else ""
             tooltip_line3 = f"Forecast: {flow_txt}{band_txt}"
             tooltip_line4 = f"{obs_line} · Q25={q25_txt}, Q05={q05_txt}"
+            if snap.get("is_live"):
+                vig_lvl = snap.get("vigieau_level")
+                if vig_lvl:
+                    zone_short = str(snap.get("vigieau_zone") or "")[:48]
+                    tooltip_line5 = (
+                        f"Official VigiEau: {vig_lvl} ({zone_short})"
+                        if zone_short
+                        else f"Official VigiEau: {vig_lvl}"
+                    )
+                else:
+                    tooltip_line5 = "Official VigiEau: Aucun arrêté"
         elif color_mode == "gain":
             delta = (ens_kge - gr6j_kge) if ens_kge is not None and gr6j_kge is not None else None
             dot_color = _gain_rgb(delta)
@@ -492,6 +504,7 @@ def build_benchmark_map_deck(
             "tooltip_line2": tooltip_line2,
             "tooltip_line3": tooltip_line3,
             "tooltip_line4": tooltip_line4,
+            "tooltip_line5": tooltip_line5,
         }
         if icon_data is not None:
             row_item["icon_data"] = icon_data
@@ -608,6 +621,7 @@ def build_benchmark_map_deck(
                 "<div style='color:#cbd5e1;'>{tooltip_line2}</div>"
                 "<div style='color:#cbd5e1;'>{tooltip_line3}</div>"
                 "<div style='color:#94a3b8;font-size:11px;margin-top:2px;'>{tooltip_line4}</div>"
+                "<div style='color:#fbbf24;font-size:11.5px;margin-top:2px;'>{tooltip_line5}</div>"
                 "</div>"
             ),
             "style": {
@@ -744,6 +758,7 @@ def _build_live_drought_snapshot(
         flow_val = p50_list[idx] if idx < len(p50_list) else None
         p10_val = p10_list[idx] if idx < len(p10_list) else None
         p90_val = p90_list[idx] if idx < len(p90_list) else None
+        vig = entry.get("vigieau") or {}
         snap[str(sid)] = {
             "flow": float(flow_val) if flow_val is not None else None,
             "p10": float(p10_val) if p10_val is not None else None,
@@ -752,6 +767,9 @@ def _build_live_drought_snapshot(
             "last_observed_flow": entry.get("last_observed_flow_m3s"),
             "last_observed_date": entry.get("last_observed_date"),
             "target_date": td,
+            "is_live": True,
+            "vigieau_level": vig.get("level"),
+            "vigieau_zone": vig.get("zone"),
         }
     return snap, target_date
 
@@ -990,6 +1008,12 @@ def _render_live_station_hydrograph(
     else:
         meta_parts.append("No recent Hub'Eau observation available")
     meta_parts.append(f"Forecast rain (next 14 days): **{rain_sum:.1f} mm**")
+    vig = entry.get("vigieau")
+    if isinstance(vig, dict) and vig.get("level"):
+        zone_txt = f" ({vig['zone']})" if vig.get("zone") else ""
+        meta_parts.append(f"Official VigiEau decree: **{vig['level']}**{zone_txt}")
+    else:
+        meta_parts.append("Official VigiEau: Aucun arrêté")
     if band_models:
         meta_parts.append("Shaded p10 to p90 bands: " + ", ".join(MODEL_LABELS[m] for m in band_models))
     st.caption(" · ".join(meta_parts))
@@ -2272,11 +2296,17 @@ def RenderBenchmark() -> None:
                     f"{sq_rows}</div></div>",
                     unsafe_allow_html=True,
                 )
+                vig_note = ""
+                if use_live_source and live_payload is not None:
+                    n_vig = (live_payload.get("coverage") or {}).get("stations_with_vigieau_decree")
+                    if n_vig is not None:
+                        vig_note = f" Active official VigiEau decrees today: {int(n_vig)}/{len(map_stations)} stations."
                 st.caption(
                     "Each mini pie chart shows the probability split across the 5 alert levels "
                     "derived from the model's p10 to p90 forecast interval (solid circle for "
                     "deterministic GR6J or Observed). Thresholds are 2012 to 2019 flow percentile "
-                    "proxies (not official decrees). Click any station marker to jump straight to its 14 day hydrograph below."
+                    "proxies (not official decrees)."
+                    f"{vig_note} Click any station marker to jump straight to its 14 day hydrograph below."
                 )
             else:
                 if color_mode == "gain":

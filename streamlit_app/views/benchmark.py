@@ -111,14 +111,67 @@ OBSERVED_KEY = "observed"
 CARTO_VOYAGER_LABELS = "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json"
 
 
-def classify_drought_level(flow: float | None, station: dict[str, Any]) -> str:
+_MONTH_ABBR = (
+    "",
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+
+
+def _resolve_drought_thresholds(
+    station: dict[str, Any],
+    *,
+    target_date: str | None = None,
+    threshold_mode: str = "annual",
+) -> tuple[float | None, float | None, float | None, float | None, str]:
+    """Return (q05, q10, q15, q25, label_suffix) for seasonal (same month) or annual mode."""
+    if threshold_mode == "seasonal" and target_date and len(target_date) >= 7:
+        try:
+            m_int = int(target_date[5:7])
+            if 1 <= m_int <= 12:
+                mq = (station.get("monthly_q") or {}).get(str(m_int))
+                if isinstance(mq, (list, tuple)) and len(mq) == 4:
+                    return (
+                        float(mq[0]),
+                        float(mq[1]),
+                        float(mq[2]),
+                        float(mq[3]),
+                        f"({_MONTH_ABBR[m_int]})",
+                    )
+        except (TypeError, ValueError):
+            pass
+    return (
+        station.get("q05_train"),
+        station.get("q10_train"),
+        station.get("q15_train"),
+        station.get("q25_train"),
+        "",
+    )
+
+
+def classify_drought_level(
+    flow: float | None,
+    station: dict[str, Any],
+    *,
+    target_date: str | None = None,
+    threshold_mode: str = "annual",
+) -> str:
     """Classify flow into a PREMHYCE style percentile proxy level using 2012 to 2019 thresholds."""
     if flow is None or not np.isfinite(flow):
         return "No data"
-    q05 = station.get("q05_train")
-    q10 = station.get("q10_train")
-    q15 = station.get("q15_train")
-    q25 = station.get("q25_train")
+    q05, q10, q15, q25, _ = _resolve_drought_thresholds(
+        station, target_date=target_date, threshold_mode=threshold_mode
+    )
     if q05 is None or q10 is None or q15 is None or q25 is None:
         return "No data"
     val = float(flow)
@@ -138,12 +191,14 @@ def compute_drought_probabilities(
     p10: float | None,
     p90: float | None,
     station: dict[str, Any],
+    *,
+    target_date: str | None = None,
+    threshold_mode: str = "annual",
 ) -> dict[str, float]:
     """Estimate probability across the 5 alert levels from p10, p50, and p90 using a split normal in log space."""
-    q05 = station.get("q05_train")
-    q10 = station.get("q10_train")
-    q15 = station.get("q15_train")
-    q25 = station.get("q25_train")
+    q05, q10, q15, q25, _ = _resolve_drought_thresholds(
+        station, target_date=target_date, threshold_mode=threshold_mode
+    )
     if (
         p50 is None
         or not np.isfinite(p50)
@@ -161,7 +216,14 @@ def compute_drought_probabilities(
         or not np.isfinite(p90)
         or float(p90) <= float(p10) + 1e-9
     ):
-        return {classify_drought_level(float(p50), station): 1.0}
+        return {
+            classify_drought_level(
+                float(p50),
+                station,
+                target_date=target_date,
+                threshold_mode=threshold_mode,
+            ): 1.0
+        }
 
     eps = 0.01
     z90 = 1.2815515655
@@ -194,7 +256,14 @@ def compute_drought_probabilities(
     nonzero = {k: v for k, v in raw.items() if v > 0.0}
     total = sum(nonzero.values())
     if total <= 0.0:
-        return {classify_drought_level(float(p50), station): 1.0}
+        return {
+            classify_drought_level(
+                float(p50),
+                station,
+                target_date=target_date,
+                threshold_mode=threshold_mode,
+            ): 1.0
+        }
     return {k: v / total for k, v in nonzero.items()}
 
 
@@ -358,6 +427,7 @@ def build_benchmark_map_deck(
     allowed_levels: set[str] | None = None,
     piv_low_kge: pd.DataFrame | None = None,
     vigieau_zones: dict[str, Any] | None = None,
+    threshold_mode: str = "annual",
 ) -> pdk.Deck:
     """Build a PyDeck France map colored by regime, drought status, KGE gain, or low flow KGE."""
     outline_geo, basins_geo, rivers_geo = load_france_geo_layers()
@@ -407,10 +477,15 @@ def build_benchmark_map_deck(
             obs_val = snap.get("observed")
             p10_val = snap.get("p10")
             p90_val = snap.get("p90")
-            level = classify_drought_level(flow_val, s)
+            td_str = snap.get("target_date")
+            level = classify_drought_level(
+                flow_val, s, target_date=td_str, threshold_mode=threshold_mode
+            )
             if allowed_levels is not None and level not in allowed_levels:
                 continue
-            probs = compute_drought_probabilities(flow_val, p10_val, p90_val, s)
+            probs = compute_drought_probabilities(
+                flow_val, p10_val, p90_val, s, target_date=td_str, threshold_mode=threshold_mode
+            )
             prob_items = [
                 f"{lvl} {probs[lvl] * 100:.0f}%"
                 for lvl in DROUGHT_LEVEL_ORDER
@@ -438,7 +513,9 @@ def build_benchmark_map_deck(
                 else ""
             )
             if obs_val is not None:
-                obs_level = classify_drought_level(obs_val, s)
+                obs_level = classify_drought_level(
+                    obs_val, s, target_date=td_str, threshold_mode=threshold_mode
+                )
                 obs_line = f"Observed: {obs_val:.2f} m³/s ({obs_level})"
             elif snap.get("last_observed_flow") is not None:
                 last_date_txt = snap.get("last_observed_date") or "recent"
@@ -447,14 +524,17 @@ def build_benchmark_map_deck(
                 )
             else:
                 obs_line = "Observed: No data"
-            q25_txt = f"{float(s['q25_train']):.2f}" if s.get("q25_train") is not None else "n/a"
-            q05_txt = f"{float(s['q05_train']):.2f}" if s.get("q05_train") is not None else "n/a"
+            q05_ref, _, _, q25_ref, q_lbl = _resolve_drought_thresholds(
+                s, target_date=td_str, threshold_mode=threshold_mode
+            )
+            q25_txt = f"{float(q25_ref):.2f}" if q25_ref is not None else "n/a"
+            q05_txt = f"{float(q05_ref):.2f}" if q05_ref is not None else "n/a"
             dot_color = DROUGHT_RGB.get(level, DROUGHT_RGB["No data"])
             zs_tag = " · zero shot" if not s.get("is_benchmark_30", True) else ""
             tooltip_line1 = f"Status: {level} · {rlabel} ({sid}){zs_tag}"
             tooltip_line2 = f"Risk split: {' · '.join(prob_items)}" if prob_items else ""
             tooltip_line3 = f"Forecast: {flow_txt}{band_txt}"
-            tooltip_line4 = f"{obs_line} · Q25={q25_txt}, Q05={q05_txt}"
+            tooltip_line4 = f"{obs_line} · Q25{q_lbl}={q25_txt}, Q05{q_lbl}={q05_txt}"
             if snap.get("is_live"):
                 vig_lvl = snap.get("vigieau_level")
                 if vig_lvl:
@@ -2140,6 +2220,7 @@ def RenderBenchmark() -> None:
         chosen_issue = ""
         chosen_lead_map = 7
         chosen_map_model = "ensemble_3fam_global"
+        threshold_mode = "seasonal"
         use_live_source = False
 
         with col_ctrl:
@@ -2258,6 +2339,18 @@ def RenderBenchmark() -> None:
                             hydro_df, chosen_issue, chosen_lead_map, chosen_map_model
                         )
 
+                if color_mode == "drought" and (use_live_source or hydro_df is not None):
+                    st.divider()
+                    st.markdown("**Référence des seuils**")
+                    thresh_label = st.radio(
+                        "Threshold reference",
+                        ["Saisonnier (même mois)", "Annuel (étiage d'été)"],
+                        index=0,
+                        key="drought_threshold_mode",
+                        label_visibility="collapsed",
+                    )
+                    threshold_mode = "seasonal" if thresh_label.startswith("Saisonnier") else "annual"
+
                 st.divider()
                 st.markdown("**Fond de carte**")
                 map_style_name = st.radio(
@@ -2321,6 +2414,7 @@ def RenderBenchmark() -> None:
                     if (use_live_source and color_mode == "drought" and show_vigieau_zones)
                     else None
                 ),
+                threshold_mode=threshold_mode,
             )
             map_event = st.pydeck_chart(
                 deck,
@@ -2369,11 +2463,15 @@ def RenderBenchmark() -> None:
                     n_vig = (live_payload.get("coverage") or {}).get("stations_with_vigieau_decree")
                     if n_vig is not None:
                         vig_note = f" Active official VigiEau decrees today: {int(n_vig)}/{len(map_stations)} stations."
+                ref_note = (
+                    "Seasonal (same month) 2012 to 2019 flow percentile proxies catch winter recharge deficits as well as summer low flows."
+                    if threshold_mode == "seasonal"
+                    else "Annual (all months) 2012 to 2019 flow percentile proxies highlight summer low flow droughts."
+                )
                 st.caption(
                     "Each mini pie chart shows the probability split across the 5 alert levels "
                     "derived from the model's p10 to p90 forecast interval (solid circle for "
-                    "deterministic GR6J or Observed). Thresholds are 2012 to 2019 flow percentile "
-                    "proxies (not official decrees)."
+                    f"deterministic GR6J or Observed). {ref_note} Not official decrees."
                     f"{vig_note} Click any station marker to jump straight to its 14 day hydrograph below."
                 )
             else:

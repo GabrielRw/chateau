@@ -270,3 +270,38 @@ def test_vigieau_zones_file_schema_and_size() -> None:
     for feat in fc["features"][:10]:
         assert feat["properties"]["niveau"] in ("vigilance", "alerte", "alerte_renforcee", "crise")
         assert len(feat["properties"]["fill_color"]) == 4
+
+
+def test_monthly_thresholds_schema_and_seasonal_classification() -> None:
+    if str(STREAMLIT_APP) not in sys.path:
+        sys.path.insert(0, str(STREAMLIT_APP))
+
+    from views import benchmark as bview
+
+    all_st = json.loads(STATIONS_ALL_PATH.read_text(encoding="utf-8"))
+    bench30 = json.loads(STATIONS_30_PATH.read_text(encoding="utf-8"))
+    assert sum(1 for s in all_st if s.get("monthly_q")) > 600
+    assert all(s.get("monthly_q") for s in bench30)
+
+    for s in all_st:
+        mq = s.get("monthly_q") or {}
+        for m_key, vals in mq.items():
+            assert 1 <= int(m_key) <= 12
+            assert len(vals) == 4
+            assert vals[0] >= 0.0
+            assert vals == sorted(vals), f"Non monotonic monthly_q for {s['station_id']} m={m_key}: {vals}"
+
+    sample = {
+        "q05_train": 0.1,
+        "q10_train": 0.15,
+        "q15_train": 0.2,
+        "q25_train": 0.3,
+        "monthly_q": {"12": [0.5, 0.7, 0.9, 1.2]},
+    }
+    assert bview.classify_drought_level(0.4, sample, target_date="2026-12-29", threshold_mode="annual") == "Bon"
+    assert bview.classify_drought_level(0.4, sample, target_date="2026-12-29", threshold_mode="seasonal") == "Crise"
+    probs = bview.compute_drought_probabilities(
+        0.6, 0.4, 1.0, sample, target_date="2026-12-29", threshold_mode="seasonal"
+    )
+    assert abs(sum(probs.values()) - 1.0) < 1e-9
+    assert probs.get("Crise", 0.0) > 0.0 and probs.get("Alerte Renforcée", 0.0) > 0.0

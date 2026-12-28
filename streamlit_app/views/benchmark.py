@@ -2867,6 +2867,7 @@ def _render_station_hydrograph(
         for _, r in view_df.iterrows():
             if pd.notna(r[p10_col]) and pd.notna(r[p90_col]):
                 td = str(r["target_date"])
+                iss = str(r["issued_at"])
                 v10 = _safe_flow(float(r[p10_col]))
                 v90 = _safe_flow(float(r[p90_col]))
                 band_values.append(
@@ -2875,10 +2876,15 @@ def _render_station_hydrograph(
                         "p10": v10,
                         "p90": v90,
                         "series": blabel,
+                        "segment_key": f"{blabel}|{iss}",
                     }
                 )
-                band_edge_rows.append({"target_date": td, "flow": v10, "series": blabel, "edge": "p10"})
-                band_edge_rows.append({"target_date": td, "flow": v90, "series": blabel, "edge": "p90"})
+                band_edge_rows.append(
+                    {"target_date": td, "flow": v10, "series": blabel, "segment_key": f"{blabel}|{iss}|p10"}
+                )
+                band_edge_rows.append(
+                    {"target_date": td, "flow": v90, "series": blabel, "segment_key": f"{blabel}|{iss}|p90"}
+                )
 
     line_rows: list[dict[str, Any]] = []
     for _, r in view_df.iterrows():
@@ -2894,18 +2900,21 @@ def _render_station_hydrograph(
                     "lead_day": lead_lbl,
                     "flow": _safe_flow(float(r["observed"])),
                     "series": obs_label,
+                    "segment_key": obs_label,
                 }
             )
         for m in selected_models:
             col = f"{m}_p50"
             if col in view_df.columns and pd.notna(r[col]):
+                lbl_m = MODEL_LABELS[m]
                 line_rows.append(
                     {
                         "target_date": td,
                         "issued_at": iss,
                         "lead_day": lead_lbl,
                         "flow": _safe_flow(float(r[col])),
-                        "series": MODEL_LABELS[m],
+                        "series": lbl_m,
+                        "segment_key": f"{lbl_m}|{iss}",
                     }
                 )
 
@@ -2947,6 +2956,7 @@ def _render_station_hydrograph(
                 y=alt.Y("p10:Q", title=flow_title, scale=y_scale),
                 y2="p90:Q",
                 color=color_enc,
+                detail="segment_key:N",
             )
         )
         layers.append(
@@ -2961,7 +2971,7 @@ def _render_station_hydrograph(
                     scale=alt.Scale(domain=color_domain, range=color_range),
                     legend=None,
                 ),
-                detail="edge:N",
+                detail="segment_key:N",
             )
         )
     if line_rows:
@@ -2978,6 +2988,7 @@ def _render_station_hydrograph(
                     scale=alt.Scale(domain=line_domain, range=dash_patterns),
                     legend=None,
                 ),
+                detail="segment_key:N",
                 tooltip=[
                     alt.Tooltip("target_date:T", title="Date"),
                     alt.Tooltip("series:N", title="Series"),
@@ -3040,6 +3051,7 @@ def _render_station_hydrograph(
                     scale=alt.Scale(domain=line_domain, range=line_colors),
                     legend=None,
                 ),
+                detail="segment_key:N",
             )
             .add_params(brush)
             .properties(width="container", height=62)

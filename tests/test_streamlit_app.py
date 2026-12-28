@@ -86,7 +86,7 @@ class streamlitDemoTest(unittest.TestCase):
             ["Benchmark", "ClickHouse"],
         )
         self.assertTrue(any("30 basin CAMELS-FR benchmark" in t.value for t in app.title))
-        self.assertEqual([tab.label for tab in app.tabs], ["Overview & Regimes", "Station Explorer"])
+        self.assertEqual([tab.label for tab in app.tabs], ["Forecast Map & Stations", "Overview & Regimes"])
 
 
 class backtestHelpersTest(unittest.TestCase):

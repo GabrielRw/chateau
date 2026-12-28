@@ -48,8 +48,8 @@ def test_demo_mode_shows_benchmark_only_without_sidebar():
         assert not list(app.toggle)
         assert not list(app.sidebar.segmented_control)
         assert any("30 basin CAMELS-FR benchmark" in t.value for t in app.title)
-        assert [tab.label for tab in app.tabs] == ["Overview & Regimes", "Station Explorer"]
-        assert any("Benchmark protocol and model inputs" in m.value for m in app.tabs[0].markdown)
+        assert [tab.label for tab in app.tabs] == ["Forecast Map & Stations", "Overview & Regimes"]
+        assert any("Benchmark protocol and model inputs" in m.value for m in app.tabs[1].markdown)
         app.segmented_control(key="benchmark_lead_metric").set_value(
             "Median MAE (lower is better)"
         ).run()
@@ -65,15 +65,15 @@ def test_demo_mode_shows_benchmark_only_without_sidebar():
             "Observed weather (diagnostic)"
         ).run()
         assert not app.exception
-        app.segmented_control(key="benchmark_map_style").set_value("Satellite").run()
+        app.radio(key="benchmark_map_style").set_value("Satellite").run()
         assert not app.exception
         app.slider(key="drought_map_lead").set_value(10).run()
         assert not app.exception
-        app.segmented_control(key="benchmark_map_color_mode").set_value(
+        app.radio(key="benchmark_map_color_mode").set_value(
             "Ensemble vs GR6J gain"
         ).run()
         assert not app.exception
-        app.segmented_control(key="benchmark_map_color_mode").set_value(
+        app.radio(key="benchmark_map_color_mode").set_value(
             "Low flow KGE"
         ).run()
         assert not app.exception
@@ -168,7 +168,8 @@ def test_hydrograph_chart_filters_nans_in_vega_spec():
     captured_specs: list[str] = []
 
     def fake_columns(n):
-        return tuple(st for _ in range(n))
+        count = len(n) if isinstance(n, (list, tuple)) else int(n)
+        return tuple(st for _ in range(count))
 
     checkbox_values = {
         "hydro_show_observed": True,
@@ -189,6 +190,7 @@ def test_hydrograph_chart_filters_nans_in_vega_spec():
     with (
         patch.object(st, "altair_chart", side_effect=lambda ch, **_: captured_specs.append(ch.to_json())),
         patch.object(st, "selectbox", side_effect=["All 2024 to 2025 windows", "All (days 1 to 14)"]),
+        patch.object(st, "segmented_control", return_value="Linear"),
         patch.object(st, "checkbox", side_effect=fake_checkbox),
         patch.object(st, "columns", side_effect=fake_columns),
         patch.object(st, "subheader"),

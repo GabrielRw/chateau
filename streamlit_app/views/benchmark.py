@@ -42,8 +42,8 @@ MODEL_LABELS = {
 }
 
 MODEL_COLORS = {
-    "GR6J CemaNeige": "#94A3B8",
-    "GR6J assim.": "#64748B",
+    "GR6J CemaNeige": "#E2E8F0",
+    "GR6J assim.": "#FB7185",
     "Timestral ZS": "#38BDF8",
     "Timestral adapt.": "#0284C7",
     "Timestral Seq": "#06B6D4",
@@ -86,24 +86,25 @@ DROUGHT_LEVEL_ORDER: tuple[str, ...] = (
 )
 
 DROUGHT_COLORS: dict[str, str] = {
-    "Bon": "#38BDF8",
-    "Vigilance": "#94A3B8",
-    "Alerte": "#FACC15",
-    "Alerte Renforcée": "#F97316",
-    "Crise": "#EF4444",
-    "No data": "#1E293B",
+    "Bon": "#1EA7FF",
+    "Vigilance": "#C7C9CC",
+    "Alerte": "#FFF000",
+    "Alerte Renforcée": "#FFA500",
+    "Crise": "#FF0000",
+    "No data": "#111111",
 }
 
 DROUGHT_RGB: dict[str, list[int]] = {
-    "Bon": [56, 189, 248, 245],
-    "Vigilance": [148, 163, 184, 245],
-    "Alerte": [250, 204, 21, 245],
-    "Alerte Renforcée": [249, 115, 22, 245],
-    "Crise": [239, 68, 68, 245],
-    "No data": [30, 41, 59, 235],
+    "Bon": [30, 167, 255, 245],
+    "Vigilance": [199, 201, 204, 245],
+    "Alerte": [255, 240, 0, 245],
+    "Alerte Renforcée": [255, 165, 0, 245],
+    "Crise": [255, 0, 0, 245],
+    "No data": [17, 17, 17, 245],
 }
 
 OBSERVED_KEY = "observed"
+CARTO_VOYAGER_LABELS = "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json"
 
 
 def classify_drought_level(flow: float | None, station: dict[str, Any]) -> str:
@@ -223,6 +224,7 @@ def build_benchmark_map_deck(
     *,
     selected_id: str | None = None,
     is_satellite: bool = False,
+    map_style_name: str = "Open Map (Labels)",
     color_mode: str = "regime",
     drought_snapshot: dict[str, dict[str, Any]] | None = None,
     allowed_levels: set[str] | None = None,
@@ -230,6 +232,14 @@ def build_benchmark_map_deck(
 ) -> pdk.Deck:
     """Build a PyDeck France map colored by regime, drought status, KGE gain, or low flow KGE."""
     outline_geo, basins_geo, rivers_geo = load_france_geo_layers()
+    if map_style_name == "Satellite":
+        is_satellite = True
+    if is_satellite:
+        style_url = satellite_map_style_url()
+    elif map_style_name == "Editorial Light":
+        style_url = CARTO_POSITRON_NO_LABELS
+    else:
+        style_url = CARTO_VOYAGER_LABELS
 
     rows = []
     for s in stations:
@@ -412,9 +422,9 @@ def build_benchmark_map_deck(
 
     return pdk.Deck(
         layers=layers,
-        initial_view_state=pdk.ViewState(latitude=46.5, longitude=2.35, zoom=4.6, pitch=0),
+        initial_view_state=pdk.ViewState(latitude=46.15, longitude=2.7, zoom=4.75, pitch=0),
         map_provider="carto",
-        map_style=satellite_map_style_url() if is_satellite else CARTO_POSITRON_NO_LABELS,
+        map_style=style_url,
         tooltip={
             "html": (
                 "<div style='font-family:sans-serif;font-size:12px;'>"
@@ -726,7 +736,7 @@ def _render_station_hydrograph(
     if st.session_state.get("benchmark_hydrograph_lead") not in lead_options:
         st.session_state["benchmark_hydrograph_lead"] = lead_options[0]
 
-    col_window, col_lead = st.columns(2)
+    col_window, col_lead, col_scale = st.columns([1.2, 1.2, 0.8])
     chosen_window = (
         col_window.selectbox(
             "Forecast window",
@@ -743,6 +753,16 @@ def _render_station_hydrograph(
         )
         or lead_options[0]
     )
+    y_scale_label = (
+        col_scale.segmented_control(
+            "Y scale",
+            ["Linear", "Log"],
+            default="Linear",
+            key="benchmark_hydrograph_yscale",
+        )
+        or "Linear"
+    )
+    use_log = y_scale_label == "Log"
 
     r1c1, r1c2, r1c3, r1c4, r1c5 = st.columns(5)
     show_obs = r1c1.checkbox("Observed", value=True, key="hydro_show_observed")
@@ -811,101 +831,134 @@ def _render_station_hydrograph(
         return
 
     obs_label = "Observed"
-    band_model = (
-        next((m for m in PROBABILISTIC_PRIORITY if m in selected_models), None)
+    band_models = (
+        [m for m in selected_models if m in PROBABILISTIC_PRIORITY]
         if show_band
-        else None
+        else []
     )
-    band_label = f"{MODEL_LABELS[band_model]} band" if band_model else None
+    band_labels = [f"{MODEL_LABELS[m]} band" for m in band_models]
 
     line_domain: list[str] = []
     line_colors: list[str] = []
     dash_patterns: list[list[int]] = []
     if show_obs:
         line_domain.append(obs_label)
-        line_colors.append("#0E7490")
+        line_colors.append("#22D3EE")
         dash_patterns.append([1, 0])
     for m in selected_models:
         label = MODEL_LABELS[m]
         line_domain.append(label)
         line_colors.append(MODEL_COLORS[label])
-        dash_patterns.append([2, 3] if m in DETERMINISTIC_MODELS else [6, 3])
+        if m == "gr6j_cemaneige":
+            dash_patterns.append([2, 3])
+        elif m == "gr6j_assimilated":
+            dash_patterns.append([8, 3])
+        else:
+            dash_patterns.append([1, 0] if m == "ensemble_3fam_global" else [6, 3])
 
     color_domain = list(line_domain)
     color_range = list(line_colors)
-    if band_model and band_label:
-        color_domain.append(band_label)
-        color_range.append(MODEL_COLORS[MODEL_LABELS[band_model]])
+    for m, blabel in zip(band_models, band_labels):
+        color_domain.append(blabel)
+        color_range.append(MODEL_COLORS[MODEL_LABELS[m]])
+
+    def _safe_flow(v: float) -> float:
+        return max(float(v), 1e-3) if use_log else float(v)
 
     band_values: list[dict[str, Any]] = []
-    if band_model and band_label:
-        p10_col = f"{band_model}_p10"
-        p90_col = f"{band_model}_p90"
+    band_edge_rows: list[dict[str, Any]] = []
+    for m, blabel in zip(band_models, band_labels):
+        p10_col = f"{m}_p10"
+        p90_col = f"{m}_p90"
         for _, r in view_df.iterrows():
             if pd.notna(r[p10_col]) and pd.notna(r[p90_col]):
+                td = str(r["target_date"])
+                v10 = _safe_flow(float(r[p10_col]))
+                v90 = _safe_flow(float(r[p90_col]))
                 band_values.append(
                     {
-                        "target_date": str(r["target_date"]),
-                        "p10": float(r[p10_col]),
-                        "p90": float(r[p90_col]),
-                        "series": band_label,
+                        "target_date": td,
+                        "p10": v10,
+                        "p90": v90,
+                        "series": blabel,
                     }
                 )
+                band_edge_rows.append({"target_date": td, "flow": v10, "series": blabel, "edge": "p10"})
+                band_edge_rows.append({"target_date": td, "flow": v90, "series": blabel, "edge": "p90"})
 
     line_rows: list[dict[str, Any]] = []
     for _, r in view_df.iterrows():
         td = str(r["target_date"])
         if show_obs and pd.notna(r["observed"]):
-            line_rows.append({"target_date": td, "flow": float(r["observed"]), "series": obs_label})
+            line_rows.append({"target_date": td, "flow": _safe_flow(float(r["observed"])), "series": obs_label})
         for m in selected_models:
             col = f"{m}_p50"
             if col in view_df.columns and pd.notna(r[col]):
-                line_rows.append({"target_date": td, "flow": float(r[col]), "series": MODEL_LABELS[m]})
+                line_rows.append({"target_date": td, "flow": _safe_flow(float(r[col])), "series": MODEL_LABELS[m]})
 
     if not band_values and not line_rows:
         st.info("No forecast values are available for the selected curves and window.")
         return
 
     brush = alt.selection_interval(encodings=["x"], name="hydro_zoom")
-    date_format = "%b %d" if chosen_window != all_label else "%b %Y"
+    overview_date_format = "%b %d" if chosen_window != all_label else "%b %Y"
     detail_date_enc = alt.X(
         "target_date:T",
         title=None,
         scale=alt.Scale(domain=brush),
-        axis=alt.Axis(format=date_format, tickCount=6),
+        axis=alt.Axis(tickCount=7),
     )
     overview_date_enc = alt.X(
         "target_date:T",
         title="Drag to zoom period (double click to reset)",
         scale=alt.Scale(type="utc"),
-        axis=alt.Axis(format=date_format, tickCount=6),
+        axis=alt.Axis(format=overview_date_format, tickCount=6),
     )
-    flow_title = "River flow (m³/s)"
+    flow_title = "River flow (m³/s, log)" if use_log else "River flow (m³/s)"
+    y_scale = alt.Scale(type="log", zero=False) if use_log else alt.Scale(zero=False)
     color_enc = alt.Color(
         "series:N",
         scale=alt.Scale(domain=color_domain, range=color_range),
         legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
     )
 
+    band_opacity = 0.28 if len(band_models) == 1 else 0.18
     layers: list[alt.Chart] = []
     if band_values:
         layers.append(
             alt.Chart(alt.Data(values=band_values))
-            .mark_area(opacity=0.22, clip=True)
+            .transform_filter(brush)
+            .mark_area(opacity=band_opacity, clip=True)
             .encode(
                 x=detail_date_enc,
-                y=alt.Y("p10:Q", title=flow_title, scale=alt.Scale(zero=False)),
+                y=alt.Y("p10:Q", title=flow_title, scale=y_scale),
                 y2="p90:Q",
                 color=color_enc,
+            )
+        )
+        layers.append(
+            alt.Chart(alt.Data(values=band_edge_rows))
+            .transform_filter(brush)
+            .mark_line(strokeWidth=1.0, opacity=0.75, strokeDash=[3, 2], clip=True)
+            .encode(
+                x=detail_date_enc,
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
+                color=alt.Color(
+                    "series:N",
+                    scale=alt.Scale(domain=color_domain, range=color_range),
+                    legend=None,
+                ),
+                detail="edge:N",
             )
         )
     if line_rows:
         layers.append(
             alt.Chart(alt.Data(values=line_rows))
-            .mark_line(strokeWidth=2.2, clip=True)
+            .transform_filter(brush)
+            .mark_line(strokeWidth=2.3, clip=True)
             .encode(
                 x=detail_date_enc,
-                y=alt.Y("flow:Q", title=flow_title, scale=alt.Scale(zero=False)),
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
                 color=color_enc,
                 strokeDash=alt.StrokeDash(
                     "series:N",
@@ -922,16 +975,16 @@ def _render_station_hydrograph(
 
     if show_q20 and q20_val is not None:
         layers.append(
-            alt.Chart(alt.Data(values=[{"q20": float(q20_val)}]))
-            .mark_rule(color="#EF4444", strokeDash=[4, 4], strokeWidth=1.5)
+            alt.Chart(alt.Data(values=[{"q20": _safe_flow(float(q20_val))}]))
+            .mark_rule(color="#EF4444", strokeDash=[4, 4], strokeWidth=1.6)
             .encode(
-                y=alt.Y("q20:Q", title=flow_title, scale=alt.Scale(zero=False)),
+                y=alt.Y("q20:Q", title=flow_title, scale=y_scale),
                 tooltip=[alt.Tooltip("q20:Q", title="Q20 threshold (m³/s)", format=".2f")],
             )
         )
 
     detail_chart = (layers[0] if len(layers) == 1 else alt.layer(*layers)).properties(
-        width="container", height=300
+        width="container", height=320
     )
     if line_rows:
         overview_chart = (
@@ -942,7 +995,7 @@ def _render_station_hydrograph(
                 y=alt.Y(
                     "flow:Q",
                     title=None,
-                    scale=alt.Scale(zero=False),
+                    scale=y_scale,
                     axis=alt.Axis(labels=False, ticks=False, grid=False),
                 ),
                 color=alt.Color(
@@ -966,7 +1019,7 @@ def _render_station_hydrograph(
                 y=alt.Y(
                     "p10:Q",
                     title=None,
-                    scale=alt.Scale(zero=False),
+                    scale=y_scale,
                     axis=alt.Axis(labels=False, ticks=False, grid=False),
                 ),
                 y2="p90:Q",
@@ -984,7 +1037,9 @@ def _render_station_hydrograph(
         )
 
     st.altair_chart(chart, width="stretch")
-    st.caption("Drag across the mini timeline below the chart to zoom into any period; double click it to reset.")
+    st.caption(
+        "Drag across the mini timeline below the chart to zoom both X and Y axes; double click it to reset."
+    )
 
     metric_parts: list[str] = []
     for m in selected_models:
@@ -1027,8 +1082,9 @@ def _render_station_hydrograph(
                 alert_parts.append(f"{MODEL_LABELS[m]}: POD **{pod:.0%}**, FAR **{far:.0%}**")
         if alert_parts:
             st.caption(f"Low flow alert (`Q < Q20 = {q20_val:.2f} m³/s`): " + " · ".join(alert_parts))
-    if show_band and band_model:
-        st.caption(f"Shaded band shows {MODEL_LABELS[band_model]} p10 to p90 interval.")
+    if show_band and band_models:
+        names = ", ".join(MODEL_LABELS[m] for m in band_models)
+        st.caption(f"Shaded bands (with dashed p10 and p90 edges) show: {names}.")
     if station_meta is not None:
         st.download_button(
             "Download station hydrograph (CSV)",
@@ -1223,7 +1279,7 @@ def RenderBenchmark() -> None:
     )
 
     mode_df = per_station[per_station["weather_mode"] == mode].copy()
-    overview_tab, explorer_tab = st.tabs(["Overview & Regimes", "Station Explorer"])
+    explorer_tab, overview_tab = st.tabs(["Forecast Map & Stations", "Overview & Regimes"])
 
     with overview_tab:
         st.subheader("Overall model comparison (median across 30 stations)", anchor=False)
@@ -1437,167 +1493,227 @@ def RenderBenchmark() -> None:
             st.dataframe(pd.DataFrame(ablation_rows), hide_index=True, width="stretch")
 
     with explorer_tab:
-        st.subheader("30 benchmark stations across France", anchor=False)
         piv_kge = mode_df.pivot(index="station_id", columns="model", values="kge")
         piv_low_kge = mode_df.pivot(index="station_id", columns="model", values="low_kge")
         station_ids = [s["station_id"] for s in stations]
         valid_ids = set(station_ids)
         hydro_df = load_backtest_hydrographs()
 
-        color_label = (
-            st.segmented_control(
-                "Map coloring",
-                [
-                    "Drought forecast (1 to 14d)",
-                    "Hydrological regime",
-                    "Ensemble vs GR6J gain",
-                    "Low flow KGE",
-                ],
-                default="Drought forecast (1 to 14d)",
-                key="benchmark_map_color_mode",
-            )
-            or "Drought forecast (1 to 14d)"
-        )
         color_mode_map = {
             "Drought forecast (1 to 14d)": "drought",
             "Hydrological regime": "regime",
             "Ensemble vs GR6J gain": "gain",
             "Low flow KGE": "low_kge",
         }
-        color_mode = color_mode_map[color_label]
+        model_opts = [
+            "ensemble_3fam_global",
+            "regional_lstm",
+            "timestral_28m_seq_more_win_no_noise",
+            "hybrid_gr6j_residual",
+            "gr6j_cemaneige",
+            "gr6j_assimilated",
+            "timestral_28m_adapted",
+            "timestral_28m_zs",
+            OBSERVED_KEY,
+        ]
+        col_ctrl, col_map = st.columns([1.0, 2.7], gap="medium")
 
         drought_snapshot: dict[str, dict[str, Any]] | None = None
         allowed_levels: set[str] | None = None
-        if color_mode == "drought" and hydro_df is not None:
-            issue_dates_all = sorted(hydro_df["issued_at"].unique().tolist())
-            default_issue = _default_low_flow_issue_date(hydro_df, stations_by_id)
-            if st.session_state.get("drought_map_issue") not in issue_dates_all:
-                st.session_state["drought_map_issue"] = default_issue or issue_dates_all[-1]
+        target_date_txt: str | None = None
+        chosen_issue = ""
+        chosen_lead_map = 7
+        chosen_map_model = "ensemble_3fam_global"
 
-            model_opts = [
-                "ensemble_3fam_global",
-                "regional_lstm",
-                "timestral_28m_seq_more_win_no_noise",
-                "hybrid_gr6j_residual",
-                "gr6j_cemaneige",
-                "gr6j_assimilated",
-                "timestral_28m_adapted",
-                "timestral_28m_zs",
-                OBSERVED_KEY,
-            ]
-            d_col1, d_col2, d_col3 = st.columns([1.2, 1.3, 1.4])
-            chosen_issue = d_col1.selectbox(
-                "Issue date (Instant prévu)",
-                options=issue_dates_all,
-                key="drought_map_issue",
-            )
-            chosen_lead_map = d_col2.slider(
-                "Échéance de prévision (days)",
-                min_value=1,
-                max_value=14,
-                value=7,
-                key="drought_map_lead",
-            )
-            chosen_map_model = d_col3.selectbox(
-                "Map model",
-                options=model_opts,
-                format_func=lambda k: "Observed (actual)" if k == OBSERVED_KEY else MODEL_LABELS[k],
-                key="drought_map_model",
-            )
-            drought_snapshot, target_date_txt = _build_drought_snapshot(
-                hydro_df, chosen_issue, chosen_lead_map, chosen_map_model
-            )
-            model_txt = (
-                "Observed (actual)" if chosen_map_model == OBSERVED_KEY else MODEL_LABELS[chosen_map_model]
-            )
-            if target_date_txt:
-                st.markdown(
-                    f"**Forecast status:** `{model_txt}` · Target date `{target_date_txt}` "
-                    f"(issued `{chosen_issue}`, `+{chosen_lead_map}` days)"
+        with col_ctrl:
+            with st.container(border=True):
+                st.markdown("**Paramètres de la carte**")
+                color_label = st.radio(
+                    "Map view",
+                    list(color_mode_map.keys()),
+                    index=0,
+                    key="benchmark_map_color_mode",
+                    label_visibility="collapsed",
+                )
+                color_mode = color_mode_map[color_label]
+
+                if color_mode == "drought" and hydro_df is not None:
+                    st.divider()
+                    st.markdown("**Seuils de vigilance**")
+                    allowed_levels = set()
+                    for pair_idx in range(0, len(DROUGHT_LEVEL_ORDER), 2):
+                        c_pair = st.columns([0.44, 0.56])
+                        for col_item, lvl in zip(c_pair, DROUGHT_LEVEL_ORDER[pair_idx : pair_idx + 2]):
+                            sq = (
+                                f"<span style='display:inline-block;width:10px;height:10px;"
+                                f"background:{DROUGHT_COLORS[lvl]};border:1px solid #334155;"
+                                "vertical-align:middle;margin-right:4px;flex-shrink:0;'></span>"
+                            )
+                            c_box, c_txt = col_item.columns([0.24, 0.76])
+                            checked = c_box.checkbox(
+                                lvl,
+                                value=True,
+                                key=f"drought_lvl_{lvl}",
+                                label_visibility="collapsed",
+                            )
+                            c_txt.markdown(
+                                f"<div style='font-size:11.5px;line-height:1.2;display:flex;align-items:center;'>{sq}<span>{lvl}</span></div>",
+                                unsafe_allow_html=True,
+                            )
+                            if checked:
+                                allowed_levels.add(lvl)
+
+                    st.divider()
+                    issue_dates_all = sorted(hydro_df["issued_at"].unique().tolist())
+                    default_issue = _default_low_flow_issue_date(hydro_df, stations_by_id)
+                    if st.session_state.get("drought_map_issue") not in issue_dates_all:
+                        st.session_state["drought_map_issue"] = default_issue or issue_dates_all[-1]
+
+                    st.markdown("**Modèle**")
+                    chosen_map_model = st.selectbox(
+                        "Map model",
+                        options=model_opts,
+                        format_func=lambda k: "Observed (actual)" if k == OBSERVED_KEY else MODEL_LABELS[k],
+                        key="drought_map_model",
+                        label_visibility="collapsed",
+                    )
+                    st.markdown("**Date d'émission (Instant prévu)**")
+                    chosen_issue = st.selectbox(
+                        "Issue date",
+                        options=issue_dates_all,
+                        key="drought_map_issue",
+                        label_visibility="collapsed",
+                    )
+                    chosen_lead_map = st.slider(
+                        "Échéance de prévision (jours)",
+                        min_value=1,
+                        max_value=14,
+                        value=7,
+                        key="drought_map_lead",
+                    )
+                    drought_snapshot, target_date_txt = _build_drought_snapshot(
+                        hydro_df, chosen_issue, chosen_lead_map, chosen_map_model
+                    )
+
+                st.divider()
+                st.markdown("**Fond de carte**")
+                map_style_name = st.radio(
+                    "Map style",
+                    ["Open Map (Labels)", "Editorial Light", "Satellite"],
+                    index=0,
+                    key="benchmark_map_style",
+                    label_visibility="collapsed",
                 )
 
-            f_cols = st.columns(6)
-            allowed_levels = set()
-            for col, lvl in zip(f_cols, DROUGHT_LEVEL_ORDER):
-                if col.checkbox(lvl, value=True, key=f"drought_lvl_{lvl}"):
-                    allowed_levels.add(lvl)
-
-        map_mode = (
-            st.segmented_control(
-                "Map layer",
-                ["Editorial Light", "Satellite"],
-                default="Editorial Light",
-                label_visibility="collapsed",
-                key="benchmark_map_style",
-            )
-            or "Editorial Light"
-        )
-        is_satellite = map_mode == "Satellite"
         current_selected = st.session_state.get("benchmark_station_select", station_ids[0])
         if current_selected not in valid_ids:
             current_selected = station_ids[0]
 
-        deck = build_benchmark_map_deck(
-            stations,
-            piv_kge,
-            selected_id=current_selected,
-            is_satellite=is_satellite,
-            color_mode=color_mode,
-            drought_snapshot=drought_snapshot,
-            allowed_levels=allowed_levels,
-            piv_low_kge=piv_low_kge,
-        )
-        map_event = st.pydeck_chart(
-            deck,
-            height=480,
-            width="stretch",
-            on_select="rerun",
-            selection_mode="single-object",
-            key="benchmark_pydeck_map",
-        )
-        if map_event and getattr(map_event, "selection", None):
-            picked = map_event.selection.get("objects", {}).get("benchmark_stations") or []
-            if picked and picked[0].get("station_id") in valid_ids:
-                st.session_state["benchmark_station_select"] = picked[0]["station_id"]
+        with col_map:
+            if color_mode == "drought" and target_date_txt:
+                model_txt = (
+                    "Observed (actual)" if chosen_map_model == OBSERVED_KEY else MODEL_LABELS[chosen_map_model]
+                )
+                st.markdown(
+                    "<div style='background:#0f172a;color:#f8fafc;padding:8px 14px;border-radius:8px;"
+                    "margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;"
+                    "flex-wrap:wrap;gap:8px;font-size:14px;'>"
+                    f"<span><b>Prévision · Instant prévu : {target_date_txt}</b> "
+                    f"(émis le {chosen_issue}, +{chosen_lead_map} j)</span>"
+                    f"<span style='background:#1e293b;padding:2px 9px;border-radius:999px;font-size:12px;'>"
+                    f"{model_txt}</span></div>",
+                    unsafe_allow_html=True,
+                )
+            elif color_mode == "gain":
+                st.markdown("**Ensemble vs open loop GR6J (ΔKGE on held out stations)**")
+            elif color_mode == "low_kge":
+                st.markdown("**Quantile Ensemble low flow KGE across 30 stations**")
+            else:
+                st.markdown("**30 stratified CAMELS-FR stations by hydrological regime**")
 
-        if color_mode == "drought":
-            legend_pairs = [(lvl, DROUGHT_COLORS[lvl]) for lvl in DROUGHT_LEVEL_ORDER]
-            legend_note = "statistical 2012 to 2019 flow percentile proxies (not official decrees)"
-        elif color_mode == "gain":
-            legend_pairs = [
-                ("Ensemble +0.15+", "#16A34A"),
-                ("Ensemble 0 to +0.15", "#4ADE80"),
-                ("GR6J 0 to 0.05", "#FACC15"),
-                ("GR6J +0.05+", "#EF4444"),
-            ]
-            legend_note = "Quantile Ensemble KGE minus open loop GR6J KGE"
-        elif color_mode == "low_kge":
-            legend_pairs = [
-                ("0.70+", "#22C55E"),
-                ("0.40 to 0.70", "#38BDF8"),
-                ("0.00 to 0.40", "#F59E0B"),
-                ("Below 0.00", "#EF4444"),
-            ]
-            legend_note = "Quantile Ensemble low flow KGE"
-        else:
-            legend_pairs = list(REGIME_COLORS.items())
-            legend_note = "click any dot to inspect"
-
-        legend_items = [
-            (
-                "<span style='display:inline-flex;align-items:center;gap:6px;margin-right:16px;'>"
-                f"<span style='width:9px;height:9px;border-radius:50%;background:{color};"
-                "border:1px solid #0f172a;display:inline-block;'></span>"
-                f"{label}</span>"
+            deck = build_benchmark_map_deck(
+                stations,
+                piv_kge,
+                selected_id=current_selected,
+                map_style_name=map_style_name,
+                color_mode=color_mode,
+                drought_snapshot=drought_snapshot,
+                allowed_levels=allowed_levels,
+                piv_low_kge=piv_low_kge,
             )
-            for label, color in legend_pairs
-        ]
-        st.markdown(
-            "<div style='font-size:12px;margin:-4px 0 10px 0;display:flex;flex-wrap:wrap;row-gap:4px;'>"
-            + "".join(legend_items)
-            + f"<span style='opacity:0.75;'>{legend_note}</span></div>",
-            unsafe_allow_html=True,
-        )
+            map_event = st.pydeck_chart(
+                deck,
+                height=560,
+                width="stretch",
+                on_select="rerun",
+                selection_mode="single-object",
+                key="benchmark_pydeck_map",
+            )
+            if map_event and getattr(map_event, "selection", None):
+                picked = map_event.selection.get("objects", {}).get("benchmark_stations") or []
+                if picked and picked[0].get("station_id") in valid_ids:
+                    st.session_state["benchmark_station_select"] = picked[0]["station_id"]
+
+            if color_mode == "drought":
+                sq_rows = "".join(
+                    (
+                        "<div style='display:flex;align-items:center;gap:8px;margin:3px 0;font-size:12px;color:#111827;'>"
+                        f"<span style='width:14px;height:14px;background:{DROUGHT_COLORS[lvl]};"
+                        "border:1px solid rgba(15,23,42,0.35);display:inline-block;flex-shrink:0;'></span>"
+                        f"<span>{lvl}</span></div>"
+                    )
+                    for lvl in DROUGHT_LEVEL_ORDER
+                )
+                st.markdown(
+                    "<div style='position:relative;height:0;overflow:visible;z-index:20;pointer-events:none;'>"
+                    "<div style='position:absolute;right:12px;top:-482px;"
+                    "background:rgba(255,255,255,0.96);border:1px solid #cbd5e1;border-radius:6px;"
+                    "padding:8px 11px;box-shadow:0 2px 10px rgba(0,0,0,0.22);min-width:148px;'>"
+                    "<div style='font-size:12px;font-weight:700;color:#0f172a;margin-bottom:4px;'>"
+                    "Seuils de vigilance</div>"
+                    f"{sq_rows}</div></div>",
+                    unsafe_allow_html=True,
+                )
+                st.caption(
+                    "Colors show statistical 2012 to 2019 flow percentile proxies (not official decrees). "
+                    "Click any station dot to inspect its 14 day hydrograph below."
+                )
+            else:
+                if color_mode == "gain":
+                    legend_pairs = [
+                        ("Ensemble +0.15+", "#16A34A"),
+                        ("Ensemble 0 to +0.15", "#4ADE80"),
+                        ("GR6J 0 to 0.05", "#FACC15"),
+                        ("GR6J +0.05+", "#EF4444"),
+                    ]
+                    legend_note = "Quantile Ensemble KGE minus open loop GR6J KGE"
+                elif color_mode == "low_kge":
+                    legend_pairs = [
+                        ("0.70+", "#22C55E"),
+                        ("0.40 to 0.70", "#38BDF8"),
+                        ("0.00 to 0.40", "#F59E0B"),
+                        ("Below 0.00", "#EF4444"),
+                    ]
+                    legend_note = "Quantile Ensemble low flow KGE"
+                else:
+                    legend_pairs = list(REGIME_COLORS.items())
+                    legend_note = "click any dot to inspect"
+
+                legend_items = [
+                    (
+                        "<span style='display:inline-flex;align-items:center;gap:6px;margin-right:14px;'>"
+                        f"<span style='width:9px;height:9px;border-radius:50%;background:{color};"
+                        "border:1px solid #0f172a;display:inline-block;'></span>"
+                        f"{label}</span>"
+                    )
+                    for label, color in legend_pairs
+                ]
+                st.markdown(
+                    "<div style='font-size:12px;margin:2px 0 8px 0;display:flex;flex-wrap:wrap;row-gap:4px;'>"
+                    + "".join(legend_items)
+                    + f"<span style='opacity:0.75;'>{legend_note}</span></div>",
+                    unsafe_allow_html=True,
+                )
 
         selected_id = st.selectbox(
             "Select a station to inspect",

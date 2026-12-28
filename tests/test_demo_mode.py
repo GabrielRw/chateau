@@ -72,7 +72,7 @@ def test_demo_mode_shows_benchmark_only_without_sidebar():
         app.checkbox(key="live_show_hybrid_gr6j_residual").set_value(True).run()
         assert not app.exception
         app.radio(key="benchmark_map_source").set_value(
-            "Historical backtest (2024 to 2025)"
+            "Historical backtest (2022 to 2025)"
         ).run()
         assert not app.exception
         app.slider(key="drought_map_lead").set_value(10).run()

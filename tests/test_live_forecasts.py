@@ -217,7 +217,7 @@ def test_benchmark_view_renders_live_and_historical_modes_offline() -> None:
     assert at.radio(key="benchmark_map_source").value == "Live forecast (today + 90d)"
 
     # Switching to Historical backtest still renders cleanly.
-    at.radio(key="benchmark_map_source").set_value("Historical backtest (2024 to 2025)").run()
+    at.radio(key="benchmark_map_source").set_value("Historical backtest (2022 to 2025)").run()
     assert not at.exception, [e.value for e in at.exception]
 
 
@@ -460,3 +460,16 @@ def test_backtest_seasonal_90d_snapshot_and_helper():
     sample = next(iter(snap.values()))
     assert sample["flow"] is not None and sample["p10"] <= sample["flow"] <= sample["p90"]
     assert sample["is_live"] is False
+
+
+def test_only_station_layer_is_pickable_on_map():
+    from views.benchmark import build_benchmark_map_deck, load_benchmark_data
+
+    _, per_station, stations = load_benchmark_data()
+    piv_kge = per_station[per_station["weather_mode"] == "nwp"].pivot(
+        index="station_id", columns="model", values="kge"
+    )
+    deck = build_benchmark_map_deck(stations, piv_kge, selected_id=stations[0]["station_id"])
+    for layer in deck.layers:
+        if layer.id != "benchmark_stations":
+            assert not layer.pickable, f"Layer {layer.id!r} must not be pickable"

@@ -720,7 +720,7 @@ def build_benchmark_map_deck(
                 line_width_max_pixels=3.8,
                 line_cap_rounded=True,
                 line_joint_rounded=True,
-                pickable=True,
+                pickable=False,
             ),
         ]
     )
@@ -1001,12 +1001,12 @@ def _render_backtest_90d_hydrograph(
         return max(float(v), 1e-3) if use_log else float(v)
 
     obs_lbl = "Observed (actual)"
-    d14_lbl = "Days 1 to 14 (obs weather)"
-    esp_lbl = "Days 15 to 90 (ESP 11yr)"
-    clim_lbl = "Climatology (2012 to 2019)"
+    d14_lbl = "Days 1 to 14 (obs)"
+    esp_lbl = "Days 15 to 90 (ESP)"
+    clim_lbl = "Climatology"
     band_lbl = "p10 to p90 band"
-    q05_lbl = "Monthly Q05 (Crise)"
-    q25_lbl = "Monthly Q25 (Vigilance)"
+    q05_lbl = "Monthly Q05"
+    q25_lbl = "Monthly Q25"
 
     p10s = rec.get("p10") or []
     p50s = rec.get("p50") or []
@@ -1049,7 +1049,7 @@ def _render_backtest_90d_hydrograph(
     color_enc = alt.Color(
         "series:N",
         scale=alt.Scale(domain=color_domain, range=color_range),
-        legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
+        legend=alt.Legend(title=None, orient="top", columns=3, symbolOpacity=1, labelLimit=180),
     )
     layers: list[alt.Chart] = []
     if band_rows:
@@ -1085,6 +1085,7 @@ def _render_backtest_90d_hydrograph(
             .mark_rule(color="#F59E0B", strokeDash=[3, 3], strokeWidth=1.3)
             .encode(x=alt.X("d:T"), tooltip=[alt.Tooltip("d:T", title="Day 14 (Weather | ESP)")])
         )
+    st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
     chart = (layers[0] if len(layers) == 1 else alt.layer(*layers)).properties(width="container", height=330)
     st.altair_chart(chart, width="stretch")
     st.caption(
@@ -1140,7 +1141,7 @@ def _render_seasonal_90d_section(eval_data: dict[str, Any]) -> None:
     k2.metric(
         "CRPSS vs climatology",
         f"{crpss:+.3f}" if crpss is not None else "n/a",
-        "Positive beats climatology",
+        "Beats climatology",
     )
     k3.metric(
         "90 day MAE (m³/s)",
@@ -1151,7 +1152,7 @@ def _render_seasonal_90d_section(eval_data: dict[str, Any]) -> None:
     k4.metric(
         "Raw ESP 80% coverage",
         f"{cov * 100:.1f}%" if cov is not None else "n/a",
-        "Underdispersive past day 14",
+        "Target 80%",
         delta_color="off",
     )
     rows = []
@@ -1178,7 +1179,7 @@ def _render_seasonal_90d_section(eval_data: dict[str, Any]) -> None:
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
     st.caption(
         "Caveat: raw 11 year weather scenarios capture climate variability without autoregressive "
-        "model error variance, so the 80% interval is underdispersive beyond day 14 (35% to 51%). "
+        "model error variance, so the 80% interval is underdispersive beyond day 14 (57% to 63%). "
         "Operational PREMHYCE applies statistical post processing to widen seasonal spreads."
     )
 
@@ -1244,74 +1245,71 @@ def _render_zero_shot_pub_section(pub_eval: dict[str, Any]) -> None:
         _fmt_delta(bias200, bias30),
     )
 
-    left, right = st.columns(2)
-    with left:
-        st.markdown("**Performance by regime and basin area**")
-        breakdown = pub_eval.get("breakdown_regional_lstm_200") or {}
-        rows: list[dict[str, Any]] = []
-        for reg, stats in (breakdown.get("by_regime") or {}).items():
-            rows.append(
-                {
-                    "Group": REGIME_LABELS.get(reg, reg),
-                    "n": stats.get("n"),
-                    "KGE": stats.get("kge"),
-                    "Low KGE": stats.get("low_kge"),
-                    "log NSE": stats.get("log_nse"),
-                    "Cov 80%": f"{stats['coverage_80'] * 100:.1f}%"
-                    if stats.get("coverage_80") is not None
-                    else "n/a",
-                }
-            )
-        area_labels = {
-            "<50 km2": "Small (<50 km²)",
-            "50-500 km2": "Medium (50 to 500 km²)",
-            "500-2000 km2": "Large (500 to 2,000 km²)",
-            ">2000 km2": "Major (>2,000 km²)",
-        }
-        for bucket in ("<50 km2", "50-500 km2", "500-2000 km2", ">2000 km2"):
-            stats = (breakdown.get("by_area_bucket") or {}).get(bucket)
-            if not stats:
-                continue
-            rows.append(
-                {
-                    "Group": area_labels.get(bucket, bucket),
-                    "n": stats.get("n"),
-                    "KGE": stats.get("kge"),
-                    "Low KGE": stats.get("low_kge"),
-                    "log NSE": stats.get("log_nse"),
-                    "Cov 80%": f"{stats['coverage_80'] * 100:.1f}%"
-                    if stats.get("coverage_80") is not None
-                    else "n/a",
-                }
-            )
-        if rows:
-            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-
-    with right:
-        st.markdown("**Summer 2022 & 2023 Crise (Q05) hit rates (Jun to Oct)**")
-        drought_audit = (
-            (pub_eval.get("drought_hit_rate_audit") or {})
-            .get("pub_unseen_observed", {})
-            .get("summer_2022_2023", {})
-            .get("crise_q05", {})
+    st.markdown("**Performance by regime and basin area**")
+    breakdown = pub_eval.get("breakdown_regional_lstm_200") or {}
+    rows: list[dict[str, Any]] = []
+    for reg, stats in (breakdown.get("by_regime") or {}).items():
+        rows.append(
+            {
+                "Group": REGIME_LABELS.get(reg, reg),
+                "n": stats.get("n"),
+                "KGE": round(float(stats["kge"]), 3) if stats.get("kge") is not None else None,
+                "Low KGE": round(float(stats["low_kge"]), 3) if stats.get("low_kge") is not None else None,
+                "log NSE": round(float(stats["log_nse"]), 3) if stats.get("log_nse") is not None else None,
+                "Cov 80%": f"{stats['coverage_80'] * 100:.1f}%"
+                if stats.get("coverage_80") is not None
+                else "n/a",
+            }
         )
-        drows: list[dict[str, Any]] = []
-        for lead in ("+1d", "+7d", "+14d"):
-            m = drought_audit.get(lead)
-            if not m:
-                continue
-            drows.append(
-                {
-                    "Lead": lead,
-                    "Events": m.get("n_events"),
-                    "TP / FP / FN": f"{m.get('tp', 0)} / {m.get('fp', 0)} / {m.get('fn', 0)}",
-                    "Precision": m.get("precision"),
-                    "Recall": m.get("recall"),
-                    "CSI": m.get("csi"),
-                }
-            )
-        if drows:
-            st.dataframe(pd.DataFrame(drows), hide_index=True, width="stretch")
+    area_labels = {
+        "<50 km2": "Small (<50 km²)",
+        "50-500 km2": "Medium (50 to 500 km²)",
+        "500-2000 km2": "Large (500 to 2,000 km²)",
+        ">2000 km2": "Major (>2,000 km²)",
+    }
+    for bucket in ("<50 km2", "50-500 km2", "500-2000 km2", ">2000 km2"):
+        stats = (breakdown.get("by_area_bucket") or {}).get(bucket)
+        if not stats:
+            continue
+        rows.append(
+            {
+                "Group": area_labels.get(bucket, bucket),
+                "n": stats.get("n"),
+                "KGE": round(float(stats["kge"]), 3) if stats.get("kge") is not None else None,
+                "Low KGE": round(float(stats["low_kge"]), 3) if stats.get("low_kge") is not None else None,
+                "log NSE": round(float(stats["log_nse"]), 3) if stats.get("log_nse") is not None else None,
+                "Cov 80%": f"{stats['coverage_80'] * 100:.1f}%"
+                if stats.get("coverage_80") is not None
+                else "n/a",
+            }
+        )
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+    st.markdown("**Summer 2022 & 2023 Crise (Q05) hit rates (Jun to Oct)**")
+    drought_audit = (
+        (pub_eval.get("drought_hit_rate_audit") or {})
+        .get("pub_unseen_observed", {})
+        .get("summer_2022_2023", {})
+        .get("crise_q05", {})
+    )
+    drows: list[dict[str, Any]] = []
+    for lead in ("+1d", "+7d", "+14d"):
+        m = drought_audit.get(lead)
+        if not m:
+            continue
+        drows.append(
+            {
+                "Lead": lead,
+                "Events": m.get("n_events"),
+                "TP / FP / FN": f"{m.get('tp', 0)} / {m.get('fp', 0)} / {m.get('fn', 0)}",
+                "Precision": round(float(m["precision"]), 3) if m.get("precision") is not None else None,
+                "Recall": round(float(m["recall"]), 3) if m.get("recall") is not None else None,
+                "CSI": round(float(m["csi"]), 3) if m.get("csi") is not None else None,
+            }
+        )
+    if drows:
+        st.dataframe(pd.DataFrame(drows), hide_index=True, width="stretch")
 
     st.caption(
         "Caveats: this spatial test uses exact coordinate observed archive weather rather than "
@@ -1433,11 +1431,11 @@ def _render_live_station_hydrograph_90d(
 
     obs_lbl = "Observed (Hub'Eau)"
     nwp_lbl = "Days 1 to 14 (NWP)"
-    esp_lbl = f"Days 15 to 90 (ECMWF SEAS5)" if is_seas5 else "Days 15 to 90 (ESP 11yr)"
+    esp_lbl = "Days 15 to 90 (SEAS5)" if is_seas5 else "Days 15 to 90 (ESP)"
     nwp_band_lbl = "NWP p10 to p90"
-    esp_band_lbl = f"SEAS5 {n_mem}m p10 to p90" if is_seas5 else "ESP 11yr p10 to p90"
-    q05_lbl = "Monthly Q05 (Crise)"
-    q25_lbl = "Monthly Q25 (Vigilance)"
+    esp_band_lbl = f"SEAS5 {n_mem}m band" if is_seas5 else "ESP band"
+    q05_lbl = "Monthly Q05"
+    q25_lbl = "Monthly Q25"
 
     line_rows: list[dict[str, Any]] = []
     band_rows: list[dict[str, Any]] = []
@@ -1490,7 +1488,7 @@ def _render_live_station_hydrograph_90d(
     color_enc = alt.Color(
         "series:N",
         scale=alt.Scale(domain=color_domain, range=color_range),
-        legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
+        legend=alt.Legend(title=None, orient="top", columns=3, symbolOpacity=1, labelLimit=180),
     )
 
     layers: list[alt.Chart] = []
@@ -1535,6 +1533,7 @@ def _render_live_station_hydrograph_90d(
             .encode(x=alt.X("d:T"), tooltip=[alt.Tooltip("d:T", title=divider_title)])
         )
 
+    st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
     chart = (layers[0] if len(layers) == 1 else alt.layer(*layers)).properties(width="container", height=330)
     st.altair_chart(chart, width="stretch")
     if is_seas5:
@@ -1568,26 +1567,31 @@ def _render_live_station_hydrograph(
         and selected_id in (live_90d_payload.get("stations") or {})
     )
     if has_90d:
+        long_hz_label = (
+            "90 day SEAS5"
+            if str((live_90d_payload or {}).get("weather_source", "")) == "ecmwf_seas5"
+            else "90 day seasonal"
+        )
         default_hz = (
-            "90 day seasonal ESP"
+            long_hz_label
             if int(st.session_state.get("live_map_lead", 1)) > 14
             else "14 day NWP"
         )
-        col_h, col_t = st.columns([2.2, 1.3])
+        col_h, col_t = st.columns([2.0, 1.5])
         with col_h:
-            st.subheader("Live hydrograph (Hub'Eau + OpenMeteo / ESP)", anchor=False)
+            st.subheader("Live hydrograph (Hub'Eau + meteo)", anchor=False)
         with col_t:
             hz_choice = (
                 st.segmented_control(
                     "Horizon",
-                    ["14 day NWP", "90 day seasonal ESP"],
+                    ["14 day NWP", long_hz_label],
                     default=default_hz,
                     label_visibility="collapsed",
                     key="live_hydro_horizon_toggle",
                 )
                 or default_hz
             )
-        if hz_choice == "90 day seasonal ESP" and live_90d_payload is not None:
+        if hz_choice == long_hz_label and live_90d_payload is not None:
             _render_live_station_hydrograph_90d(
                 selected_id, live_payload, live_90d_payload, station_meta=station_meta
             )
@@ -1923,11 +1927,12 @@ def _render_model_tickboxes(
     *,
     default_models: set[str] | None = None,
 ) -> list[str]:
-    """Render 8 model tick boxes in 2 rows of 4 columns and return selected model keys."""
+    """Render all model tick boxes in dynamic rows of 5 columns and return selected keys."""
     selected: list[str] = []
-    rows = [MODEL_ORDER[:4], MODEL_ORDER[4:]]
-    for row_models in rows:
-        cols = st.columns(4)
+    per_row = 5
+    for start in range(0, len(MODEL_ORDER), per_row):
+        row_models = MODEL_ORDER[start : start + per_row]
+        cols = st.columns(per_row)
         for col, model in zip(cols, row_models):
             default_val = True if default_models is None else (model in default_models)
             if col.checkbox(
@@ -2651,7 +2656,7 @@ def RenderBenchmark() -> None:
             border=True,
         )
         c4.metric(
-            "Best low flow KGE",
+            "Best low KGE",
             f"{overall[best_low_key]['low_kge_median']:.3f}",
             delta=MODEL_LABELS[best_low_key],
             delta_color="off",
@@ -2930,7 +2935,7 @@ def RenderBenchmark() -> None:
                     live_source_label = f"Live forecast (today + {live_hz_label})"
                     source_choice = st.radio(
                         "Source",
-                        [live_source_label, "Historical backtest (2024 to 2025)"],
+                        [live_source_label, "Historical backtest (2022 to 2025)"],
                         index=0,
                         key="benchmark_map_source",
                     )

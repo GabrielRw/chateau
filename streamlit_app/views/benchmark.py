@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +129,130 @@ def classify_drought_level(flow: float | None, station: dict[str, Any]) -> str:
     if val < float(q25):
         return "Vigilance"
     return "Bon"
+
+
+def compute_drought_probabilities(
+    p50: float | None,
+    p10: float | None,
+    p90: float | None,
+    station: dict[str, Any],
+) -> dict[str, float]:
+    """Estimate probability across the 5 alert levels from p10, p50, and p90 using a split normal in log space."""
+    q05 = station.get("q05_train")
+    q10 = station.get("q10_train")
+    q15 = station.get("q15_train")
+    q25 = station.get("q25_train")
+    if (
+        p50 is None
+        or not np.isfinite(p50)
+        or q05 is None
+        or q10 is None
+        or q15 is None
+        or q25 is None
+    ):
+        return {"No data": 1.0}
+
+    if (
+        p10 is None
+        or p90 is None
+        or not np.isfinite(p10)
+        or not np.isfinite(p90)
+        or float(p90) <= float(p10) + 1e-9
+    ):
+        return {classify_drought_level(float(p50), station): 1.0}
+
+    eps = 0.01
+    z90 = 1.2815515655
+    lp50 = math.log(max(float(p50), 0.0) + eps)
+    sigma_lo = max((lp50 - math.log(max(float(p10), 0.0) + eps)) / z90, 0.0)
+    sigma_hi = max((math.log(max(float(p90), 0.0) + eps) - lp50) / z90, 0.0)
+
+    def _cdf(x: float) -> float:
+        lx = math.log(max(float(x), 0.0) + eps)
+        if lx < lp50:
+            if sigma_lo <= 1e-9:
+                return 0.0
+            return 0.5 * (1.0 + math.erf((lx - lp50) / (sigma_lo * math.sqrt(2.0))))
+        if sigma_hi <= 1e-9:
+            return 1.0
+        return 0.5 * (1.0 + math.erf((lx - lp50) / (sigma_hi * math.sqrt(2.0))))
+
+    f05 = _cdf(float(q05))
+    f10 = _cdf(float(q10))
+    f15 = _cdf(float(q15))
+    f25 = _cdf(float(q25))
+
+    raw = {
+        "Crise": max(0.0, f05),
+        "Alerte Renforcée": max(0.0, f10 - f05),
+        "Alerte": max(0.0, f15 - f10),
+        "Vigilance": max(0.0, f25 - f15),
+        "Bon": max(0.0, 1.0 - f25),
+    }
+    nonzero = {k: v for k, v in raw.items() if v > 0.0}
+    total = sum(nonzero.values())
+    if total <= 0.0:
+        return {classify_drought_level(float(p50), station): 1.0}
+    return {k: v / total for k, v in nonzero.items()}
+
+
+def _make_pie_svg_data_uri(
+    probs: dict[str, float],
+    *,
+    selected: bool = False,
+    is_satellite: bool = False,
+) -> str:
+    """Encode a crisp 64x64 mini pie chart SVG as a base64 data URI."""
+    cx, cy = 32.0, 32.0
+    r = 24.0 if selected else 26.0
+    parts: list[str] = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">'
+    ]
+    if selected:
+        parts.append(
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="28.5" fill="none" stroke="#ffffff" stroke-width="4.5"/>'
+        )
+
+    ordered = [(lvl, float(probs.get(lvl, 0.0))) for lvl in DROUGHT_LEVEL_ORDER if probs.get(lvl, 0.0) > 1e-4]
+    total = sum(v for _, v in ordered)
+    if not ordered or total <= 0.0:
+        ordered = [("No data", 1.0)]
+        total = 1.0
+
+    if len(ordered) == 1 or ordered[0][1] / total >= 0.999:
+        lvl = ordered[0][0]
+        parts.append(
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{DROUGHT_COLORS[lvl]}"/>'
+        )
+    else:
+        angle = -math.pi / 2.0
+        for lvl, val in ordered:
+            frac = val / total
+            if frac <= 1e-4:
+                continue
+            sweep = frac * 2.0 * math.pi
+            end_angle = angle + sweep
+            x1 = cx + r * math.cos(angle)
+            y1 = cy + r * math.sin(angle)
+            x2 = cx + r * math.cos(end_angle)
+            y2 = cy + r * math.sin(end_angle)
+            large_arc = 1 if sweep > math.pi else 0
+            parts.append(
+                f'<path d="M {cx:.2f} {cy:.2f} L {x1:.2f} {y1:.2f} '
+                f'A {r:.2f} {r:.2f} 0 {large_arc} 1 {x2:.2f} {y2:.2f} Z" '
+                f'fill="{DROUGHT_COLORS[lvl]}"/>'
+            )
+            angle = end_angle
+
+    ring_color = "#ffffff" if is_satellite else ("#0f172a" if selected else "#1e293b")
+    ring_width = 3.2 if selected else 2.5
+    parts.append(
+        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="none" '
+        f'stroke="{ring_color}" stroke-width="{ring_width:.1f}"/>'
+    )
+    parts.append("</svg>")
+    encoded = base64.b64encode("".join(parts).encode("utf-8")).decode("ascii")
+    return f"data:image/svg+xml;base64,{encoded}"
 
 
 def _gain_rgb(delta: float | None) -> list[int]:
@@ -265,6 +391,8 @@ def build_benchmark_map_deck(
         lstm_txt = f"{lstm_kge:.3f}" if lstm_kge is not None else "n/a"
         gr6j_txt = f"{gr6j_kge:.3f}" if gr6j_kge is not None else "n/a"
 
+        icon_data: dict[str, Any] | None = None
+        icon_size = 13
         if color_mode == "drought":
             snap = (drought_snapshot or {}).get(sid, {})
             flow_val = snap.get("flow")
@@ -274,6 +402,27 @@ def build_benchmark_map_deck(
             level = classify_drought_level(flow_val, s)
             if allowed_levels is not None and level not in allowed_levels:
                 continue
+            probs = compute_drought_probabilities(flow_val, p10_val, p90_val, s)
+            prob_items = [
+                f"{lvl} {probs[lvl] * 100:.0f}%"
+                for lvl in DROUGHT_LEVEL_ORDER
+                if probs.get(lvl, 0.0) >= 0.01
+            ]
+            prob_line = (
+                f"Risk split: {' · '.join(prob_items)}<br/>" if prob_items else ""
+            )
+            icon_data = {
+                "url": _make_pie_svg_data_uri(
+                    probs,
+                    selected=(sid == selected_id),
+                    is_satellite=is_satellite,
+                ),
+                "width": 64,
+                "height": 64,
+                "anchorX": 32,
+                "anchorY": 32,
+            }
+            icon_size = 19 if sid == selected_id else 13
             flow_txt = f"{flow_val:.2f} m³/s" if flow_val is not None else "No data"
             band_txt = (
                 f" (p10 {p10_val:.2f} to p90 {p90_val:.2f})"
@@ -296,6 +445,7 @@ def build_benchmark_map_deck(
             dot_color = DROUGHT_RGB.get(level, DROUGHT_RGB["No data"])
             tooltip_body = (
                 f"Status: <b>{level}</b> · {rlabel} · {sid}<br/>"
+                f"{prob_line}"
                 f"Shown flow: {flow_txt}{band_txt}<br/>"
                 f"{obs_line}"
                 f"2012 to 2019 proxies: Q25={q25_txt}, Q05={q05_txt} m³/s"
@@ -333,39 +483,55 @@ def build_benchmark_map_deck(
                 f"Ensemble KGE: {ens_txt} · LSTM KGE: {lstm_txt} · GR6J KGE: {gr6j_txt}"
             )
 
-        rows.append(
-            {
-                "station_id": sid,
-                "name": s["name"],
-                "regime": rlabel,
-                "lon": float(s["lon"]),
-                "lat": float(s["lat"]),
-                "dot_color": dot_color,
-                "radius": 10.5 if sid == selected_id else 7.0,
-                "tooltip_title": s["name"],
-                "tooltip_body": tooltip_body,
-            }
-        )
+        row_item: dict[str, Any] = {
+            "station_id": sid,
+            "name": s["name"],
+            "regime": rlabel,
+            "lon": float(s["lon"]),
+            "lat": float(s["lat"]),
+            "dot_color": dot_color,
+            "radius": 8.0 if sid == selected_id else 5.2,
+            "tooltip_title": s["name"],
+            "tooltip_body": tooltip_body,
+        }
+        if icon_data is not None:
+            row_item["icon_data"] = icon_data
+            row_item["icon_size"] = icon_size
+        rows.append(row_item)
     df_map = pd.DataFrame(rows)
 
-    station_layer = pdk.Layer(
-        "ScatterplotLayer",
-        id="benchmark_stations",
-        data=df_map,
-        get_position="[lon, lat]",
-        get_fill_color="dot_color",
-        get_line_color=[255, 255, 255, 235] if is_satellite else [15, 23, 42, 225],
-        stroked=True,
-        radius_units="'pixels'",
-        get_radius="radius",
-        radius_min_pixels=5,
-        radius_max_pixels=12,
-        line_width_units="'pixels'",
-        get_line_width=1.4,
-        line_width_min_pixels=1.0,
-        line_width_max_pixels=2.0,
-        pickable=True,
-    )
+    if color_mode == "drought":
+        station_layer = pdk.Layer(
+            "IconLayer",
+            id="benchmark_stations",
+            data=df_map,
+            get_position="[lon, lat]",
+            get_icon="icon_data",
+            get_size="icon_size",
+            size_units="'pixels'",
+            size_min_pixels=11,
+            size_max_pixels=22,
+            pickable=True,
+        )
+    else:
+        station_layer = pdk.Layer(
+            "ScatterplotLayer",
+            id="benchmark_stations",
+            data=df_map,
+            get_position="[lon, lat]",
+            get_fill_color="dot_color",
+            get_line_color=[255, 255, 255, 235] if is_satellite else [15, 23, 42, 225],
+            stroked=True,
+            radius_units="'pixels'",
+            get_radius="radius",
+            radius_min_pixels=4,
+            radius_max_pixels=9,
+            line_width_units="'pixels'",
+            get_line_width=1.2,
+            line_width_min_pixels=0.8,
+            line_width_max_pixels=1.8,
+            pickable=True,
+        )
 
     layers = [
         pdk.Layer(
@@ -2037,8 +2203,10 @@ def RenderBenchmark() -> None:
                     unsafe_allow_html=True,
                 )
                 st.caption(
-                    "Colors show statistical 2012 to 2019 flow percentile proxies (not official decrees). "
-                    "Click any station dot to inspect its 14 day hydrograph below."
+                    "Each mini pie chart shows the probability split across the 5 alert levels "
+                    "derived from the model's p10 to p90 forecast interval (solid circle for "
+                    "deterministic GR6J or Observed). Thresholds are 2012 to 2019 flow percentile "
+                    "proxies (not official decrees). Click any station marker to inspect its 14 day hydrograph."
                 )
             else:
                 if color_mode == "gain":

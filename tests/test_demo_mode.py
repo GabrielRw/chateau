@@ -48,8 +48,8 @@ def test_demo_mode_shows_benchmark_only_without_sidebar():
         assert not list(app.toggle)
         assert not list(app.sidebar.segmented_control)
         assert any("30 basin CAMELS-FR benchmark" in t.value for t in app.title)
-        assert [tab.label for tab in app.tabs] == ["Overview & Regimes", "Station Explorer"]
-        assert any("Benchmark protocol and model inputs" in m.value for m in app.tabs[0].markdown)
+        assert [tab.label for tab in app.tabs] == ["Forecast Map & Stations", "Overview & Regimes"]
+        assert any("Benchmark protocol and model inputs" in m.value for m in app.tabs[1].markdown)
         app.segmented_control(key="benchmark_lead_metric").set_value(
             "Median MAE (lower is better)"
         ).run()
@@ -65,15 +65,15 @@ def test_demo_mode_shows_benchmark_only_without_sidebar():
             "Observed weather (diagnostic)"
         ).run()
         assert not app.exception
-        app.segmented_control(key="benchmark_map_style").set_value("Satellite").run()
+        app.radio(key="benchmark_map_style").set_value("Satellite").run()
         assert not app.exception
         app.slider(key="drought_map_lead").set_value(10).run()
         assert not app.exception
-        app.segmented_control(key="benchmark_map_color_mode").set_value(
+        app.radio(key="benchmark_map_color_mode").set_value(
             "Ensemble vs GR6J gain"
         ).run()
         assert not app.exception
-        app.segmented_control(key="benchmark_map_color_mode").set_value(
+        app.radio(key="benchmark_map_color_mode").set_value(
             "Low flow KGE"
         ).run()
         assert not app.exception

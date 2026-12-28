@@ -7,7 +7,7 @@
 <p align="center">
   <strong>Seamless 1 to 90 day river flow and drought forecasting across 654 French gauging stations, built on CAMELS FR, Hub'Eau, OpenMeteo NWP, ECMWF SEAS5, and VigiEau.</strong>
   <br>
-  <a href="https://chateau-pesnjbgxqrsnjhtddzdah4.streamlit.app/"><strong>Open the live app</strong></a> · <a href="#verified-benchmarks-and-measurement-files">Benchmarks and data files</a> · <a href="#complete-experiment-and-ablation-catalog">Experiments</a> · <a href="#data-sources-and-public-apis">Sources</a>
+  <a href="https://chateau-pesnjbgxqrsnjhtddzdah4.streamlit.app/"><strong>Open the live app</strong></a> · <a href="#verified-benchmarks-and-measurement-files">Benchmarks and data files</a> · <a href="#complete-experiment-and-ablation-catalog">Experiments</a> · <a href="#data-sources-and-public-apis">Sources</a> · <a href="#adapting-chateau-to-other-countries">Reuse globally</a>
 </p>
 
 <p align="center">
@@ -215,6 +215,36 @@ Every iteration below was evaluated on the same `CAMELS-FR` `2022-06-01` to `202
 3. Guimarães, G. M., Ramos, M. H., and Pechlivanidis, I. (2026). *Evaluating baseflow separation and spell transition dynamics across French catchments*. Hydrology and Earth System Sciences (HESS).
 4. Thirel, G., Martin, E., Mahfouf, J. F., Massart, S., Ricci, S., and Habets, F. (2010). *A past discharges assimilation system for ensemble streamflow forecasts over France*. Hydrology and Earth System Sciences (HESS).
 5. Bourgin, F., Ramos, M. H., Thirel, G., and Andréassian, V. (2014). *Investigating the challenges of multi model ensemble streamflow forecasting*. Journal of Hydrology.
+
+## Adapting Chat'eau to other countries
+
+Because Chat'eau uses zero per station calibration, global free weather APIs, and standard physical catchment attributes, most of the stack works anywhere on Earth without modification.
+
+**What works globally out of the box:**
+
+* **Weather and seasonal forcing (Days 1 to 90)**: `OpenMeteo` Archive, 14 day deterministic NWP Forecast, and 51 member `ECMWF SEAS5` seasonal ensembles cover the entire globe with no API key.
+* **Physical features and diagnostics**: Oudin PET ([model/pet.py](model/pet.py)), the 5 band degree day snowpack model, Lyne Hollick baseflow separation ([model/hydro/features.py](model/hydro/features.py)), `VCN3` and `VCN10`, Flow Duration Curves, and Brier Skill Scores depend only on latitude, elevation, rain, temperature, and flow.
+* **Drought thresholds and core architecture**: monthly `Q25`, `Q15`, `Q10`, and `Q05` thresholds are derived from each station's own historical record, and `RegionalLSTMForecaster` ([model/hydro/regional_lstm.py](model/hydro/regional_lstm.py)) learns across basins rather than calibrating per gauge.
+
+**The 3 components to swap per country:**
+
+1. **Catchment attributes and historical training series**: replace `CAMELS-FR` with a unified open dataset such as `Caravan` ([kratzert/Caravan](https://github.com/kratzert/Caravan)) or a national `CAMELS` release.
+2. **Live daily discharge fetcher**: replace the `Hub'Eau` loader inside [run_live_forecasts.py](benchmark/multi_basin/run_live_forecasts.py) with the target country's open hydrometric API.
+3. **Official drought polygons (optional)**: replace `VigiEau` with a national or continental alert layer such as the US Drought Monitor GeoJSON, or omit polygons and rely solely on station percentile pies.
+
+**Zero shot transfer versus retraining:**
+
+Neighboring European basins with oceanic, alpine snow, or karst regimes can be tested zero shot directly using [regional_lstm_200.pt](benchmark/multi_basin/artifacts/regional_lstm_200.pt) when the 17 static features match units. For distinct hydroclimates (continental, monsoon, tropical, or arid regions), retrain the same architecture using [train_regional_200.py](benchmark/multi_basin/train_regional_200.py); training on 200 basins takes roughly 5 minutes on Apple Silicon (`mps`) or a consumer GPU.
+
+### Candidate countries with open benchmarks and free live APIs
+
+| Country or region | Historical dataset | Free live river flow API | Notes and validation angle |
+|---|---|---|---|
+| **United Kingdom** | `CAMELS-GB` (`Caravan`, 671 basins) | [Defra / Environment Agency Hydrology API](https://environment.data.gov.uk/hydrology/landing) (keyless, OGL v3.0) | Closest oceanic and chalk groundwater transfer test for `regional_lstm_200.pt`. |
+| **Germany** | `CAMELS-DE` and `Caravan-DE` | [PEGELONLINE REST API v2](https://pegelonline.wsv.de/webservices/rest-api/v2/) (keyless, rolling 31d `Q` and `W`, Datenlizenz Deutschland Zero 2.0) | Transboundary Rhine and Moselle continuity directly bordering France. |
+| **Switzerland** | `CAMELS-CH` (`Caravan`) | [BAFU / FOEN Open Data GraphQL API](https://data.bafu.admin.ch/api) and [opendata.swiss](https://opendata.swiss/) | High elevation alpine snowpack and glacier melt stress test. |
+| **United States** | `CAMELS-US` (`Caravan`, 671 basins) | [USGS Water Data APIs](https://api.waterdata.usgs.gov/) (daily discharge parameter `00060`) | Continental scale benchmark with official US Drought Monitor polygons. |
+| **Global extensions** | `LamaH-CE` (Central Europe), `HYSETS` (Canada and North America), `CAMELS-CL` (Chile), `CAMELS-BR` (Brazil), `CAMELS-AUS` (Australia) | National hydrometric APIs or `GloFAS` reanalysis and forecasts | Standardized via [kratzert/Caravan](https://github.com/kratzert/Caravan) on Zenodo (ERA5 Land forcing and HydroATLAS attributes). |
 
 ## Quickstart
 

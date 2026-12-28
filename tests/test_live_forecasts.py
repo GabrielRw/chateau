@@ -16,6 +16,8 @@ from benchmark.multi_basin import run_live_forecasts as rlf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STREAMLIT_APP = REPO_ROOT / "streamlit_app"
+STATIONS_30_PATH = REPO_ROOT / "benchmark" / "multi_basin" / "stations_30.json"
+STATIONS_ALL_PATH = REPO_ROOT / "benchmark" / "multi_basin" / "stations_all.json"
 LIVE_JSON_PATH = REPO_ROOT / "benchmark" / "multi_basin" / "results" / "live_forecasts_latest.json"
 ARTIFACTS_DIR = REPO_ROOT / "benchmark" / "multi_basin" / "artifacts"
 
@@ -72,6 +74,33 @@ def test_fetch_openmeteo_weather_prefers_forecast_on_overlap() -> None:
     assert np.isclose(df.loc[pd.Timestamp("2026-12-23"), "temp_c"], 6.5)
 
 
+def test_fetch_openmeteo_weather_batch_handles_multi_and_single() -> None:
+    stations = [
+        {"station_id": "S1", "lat": 45.0, "lon": 6.0},
+        {"station_id": "S2", "lat": 48.0, "lon": 2.0},
+    ]
+    arch_list = [
+        {"daily": {"time": ["2026-12-20"], "precipitation_sum": [1.0], "temperature_2m_mean": [4.0]}},
+        {"daily": {"time": ["2026-12-20"], "precipitation_sum": [3.0], "temperature_2m_mean": [7.0]}},
+    ]
+    fcst_list = [
+        {"daily": {"time": ["2026-12-21"], "precipitation_sum": [2.0], "temperature_2m_mean": [5.0]}},
+        {"daily": {"time": ["2026-12-21"], "precipitation_sum": [6.0], "temperature_2m_mean": [8.0]}},
+    ]
+    with patch.object(rlf, "_get_json_with_retry", side_effect=[arch_list, fcst_list]):
+        out = rlf.fetch_openmeteo_weather_batch(stations, date(2026, 12, 21), history_days=10, forecast_days=2)
+
+    assert set(out.keys()) == {"S1", "S2"}
+    assert np.isclose(out["S1"].loc[pd.Timestamp("2026-12-21"), "precip_mm"], 2.0)
+    assert np.isclose(out["S2"].loc[pd.Timestamp("2026-12-20"), "temp_c"], 7.0)
+
+    # Single dict response for batch size 1.
+    with patch.object(rlf, "_get_json_with_retry", side_effect=[arch_list[0], fcst_list[0]]):
+        single = rlf.fetch_openmeteo_weather_batch(stations[:1], date(2026, 12, 21), history_days=10, forecast_days=2)
+    assert list(single.keys()) == ["S1"]
+    assert len(single["S1"]) == 2
+
+
 def test_build_station_live_frame_splits_history_and_future_and_handles_missing_flow() -> None:
     issued = date(2026, 12, 28)
     dates = pd.date_range(issued - timedelta(days=20), issued + timedelta(days=14), freq="D")
@@ -89,6 +118,29 @@ def test_build_station_live_frame_splits_history_and_future_and_handles_missing_
     assert frame.loc[pd.Timestamp(issued) + pd.Timedelta(days=1) :, "precip_nwp"].notna().all()
 
 
+def test_stations_all_catalog_and_monotonic_thresholds() -> None:
+    assert STATIONS_ALL_PATH.is_file(), f"Missing full station catalog: {STATIONS_ALL_PATH}"
+    all_st = json.loads(STATIONS_ALL_PATH.read_text(encoding="utf-8"))
+    bench30 = json.loads(STATIONS_30_PATH.read_text(encoding="utf-8"))
+    bench_ids = {s["station_id"] for s in bench30}
+
+    assert len(all_st) > 600
+    assert STATIONS_ALL_PATH.stat().st_size < 1024 * 1024
+    assert bench_ids.issubset({s["station_id"] for s in all_st})
+    for s in all_st:
+        assert np.isfinite(float(s["lat"])) and np.isfinite(float(s["lon"]))
+        if s.get("q25_train") is not None:
+            vals = [
+                float(s["q05_train"]),
+                float(s["q10_train"]),
+                float(s["q15_train"]),
+                float(s["q20_train"]),
+                float(s["q25_train"]),
+            ]
+            assert vals[0] >= 0.0
+            assert vals == sorted(vals), f"Non monotonic thresholds for {s['station_id']}: {vals}"
+
+
 def test_live_artifacts_and_payload_schema() -> None:
     for name in ("gr6j_params_30.json", "regional_lstm_30.pt", "hybrid_gr6j_30.pt"):
         path = ARTIFACTS_DIR / name
@@ -102,15 +154,27 @@ def test_live_artifacts_and_payload_schema() -> None:
     payload = json.loads(LIVE_JSON_PATH.read_text(encoding="utf-8"))
     assert payload["horizon_days"] == 14
     assert payload["models"] == list(rlf.LIVE_MODELS)
-    assert len(payload["stations"]) == 30
+    assert len(payload["forecast_dates"]) == 14
+    assert len(payload["history_dates"]) == 30
+    assert len(payload["stations"]) > 600
+    assert LIVE_JSON_PATH.stat().st_size < 3 * 1024 * 1024
+
+    bench30 = json.loads(STATIONS_30_PATH.read_text(encoding="utf-8"))
+    bench_ids = {s["station_id"] for s in bench30}
     for sid, entry in payload["stations"].items():
-        assert len(entry["forecast_dates"]) == 14, sid
-        for m in rlf.LIVE_MODELS:
-            fcst = entry["forecasts"][m]
+        fcsts = entry["forecasts"]
+        if sid in bench_ids:
+            for m in rlf.LIVE_MODELS:
+                assert m in fcsts, f"{sid} missing {m}"
+                for q in ("p10", "p50", "p90"):
+                    vals = fcsts[m][q]
+                    assert len(vals) == 14, f"{sid}:{m}:{q}"
+                    assert all(v is not None and np.isfinite(v) and v >= 0.0 for v in vals), f"{sid}:{m}:{q}"
+        elif "regional_lstm" in fcsts:
             for q in ("p10", "p50", "p90"):
-                vals = fcst[q]
-                assert len(vals) == 14, f"{sid}:{m}:{q}"
-                assert all(v is not None and np.isfinite(v) and v >= 0.0 for v in vals), f"{sid}:{m}:{q}"
+                vals = fcsts["regional_lstm"][q]
+                assert len(vals) == 14, f"{sid}:regional_lstm:{q}"
+                assert all(v is not None and np.isfinite(v) and v >= 0.0 for v in vals), f"{sid}:regional_lstm:{q}"
 
 
 def test_benchmark_view_renders_live_and_historical_modes_offline() -> None:
@@ -121,14 +185,14 @@ def test_benchmark_view_renders_live_and_historical_modes_offline() -> None:
 
     payload = json.loads(LIVE_JSON_PATH.read_text(encoding="utf-8"))
     snap, td = bview._build_live_drought_snapshot(payload, 3, "regional_lstm")
-    assert len(snap) == 30
-    assert td == next(iter(payload["stations"].values()))["forecast_dates"][2]
+    assert len(snap) > 600
+    assert td == payload["forecast_dates"][2]
 
     def _app() -> None:
         from views.benchmark import RenderBenchmark
         RenderBenchmark()
 
-    at = AppTest.from_function(_app, default_timeout=20).run()
+    at = AppTest.from_function(_app, default_timeout=25).run()
     assert not at.exception, [e.value for e in at.exception]
     assert at.radio(key="benchmark_map_source").value == "Live forecast (today + 14d)"
 

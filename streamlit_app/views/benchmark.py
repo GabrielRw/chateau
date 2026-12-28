@@ -900,6 +900,60 @@ def load_zero_shot_pub_eval() -> dict[str, Any] | None:
 
 
 @st.cache_data(show_spinner=False)
+def _load_cross_country_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "cross_country_eval.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_cross_country_eval() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "cross_country_eval.json"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_cross_country_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+def _render_cross_country_section(cc_eval: dict[str, Any]) -> None:
+    de = cc_eval.get("de") or {}
+    uk = cc_eval.get("uk") or {}
+    if not de and not uk:
+        return
+    st.subheader("Cross country zero shot transfer (Germany and UK)", anchor=False)
+    st.caption(
+        "Same France trained Regional LSTM 200 checkpoint applied directly with zero retraining "
+        "and zero per station calibration (observed weather, 14 day non overlapping windows)."
+    )
+    rows = []
+    for label, block in (("Germany (CAMELS-DE)", de), ("United Kingdom (NRFA + NASA POWER)", uk)):
+        if not block:
+            continue
+        ov = block.get("overall_median") or {}
+        q05 = (block.get("drought_metrics") or {}).get("crise_q05") or {}
+        rows.append(
+            {
+                "Cohort": label,
+                "Stations": int(block.get("n_stations") or 0),
+                "Period": str(block.get("test_window") or ""),
+                "KGE": f"{ov['kge']:.3f}" if ov.get("kge") is not None else "n/a",
+                "KGE(sqrt)": f"{ov['kge_sqrt']:.3f}" if ov.get("kge_sqrt") is not None else "n/a",
+                "NSE": f"{ov['nse']:.3f}" if ov.get("nse") is not None else "n/a",
+                "log NSE": f"{ov['log_nse']:.3f}" if ov.get("log_nse") is not None else "n/a",
+                "Low KGE": f"{ov['low_kge']:.3f}" if ov.get("low_kge") is not None else "n/a",
+                "Cov 80%": f"{ov['coverage_80'] * 100:.1f}%" if ov.get("coverage_80") is not None else "n/a",
+                "Bias": f"{ov['bias_ratio']:.3f}" if ov.get("bias_ratio") is not None else "n/a",
+                "BSS +1d": f"{q05['+1d']['bss']:+.3f}" if (q05.get("+1d") or {}).get("bss") is not None else "n/a",
+                "BSS +14d": f"{q05['+14d']['bss']:+.3f}" if (q05.get("+14d") or {}).get("bss") is not None else "n/a",
+            }
+        )
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+
+@st.cache_data(show_spinner=False)
 def _load_live_forecasts_90d_cached(mtime_ns: int, size: int) -> dict[str, Any]:
     del mtime_ns, size
     path = BENCHMARK_DIR / "results" / "live_forecasts_90d.json.gz"
@@ -3262,6 +3316,10 @@ def RenderBenchmark() -> None:
         pub_eval = load_zero_shot_pub_eval()
         if pub_eval is not None:
             _render_zero_shot_pub_section(pub_eval)
+
+        cc_eval = load_cross_country_eval()
+        if cc_eval is not None:
+            _render_cross_country_section(cc_eval)
 
         seasonal_eval = load_seasonal_90d_eval()
         if seasonal_eval is not None:

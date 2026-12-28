@@ -236,6 +236,23 @@ Because Chat'eau uses zero per station calibration, global free weather APIs, an
 
 Neighboring European basins with oceanic, alpine snow, or karst regimes can be tested zero shot directly using [regional_lstm_200.pt](benchmark/multi_basin/artifacts/regional_lstm_200.pt) when the 17 static features match units. For distinct hydroclimates (continental, monsoon, tropical, or arid regions), retrain the same architecture using [train_regional_200.py](benchmark/multi_basin/train_regional_200.py); training on 200 basins takes roughly 5 minutes on Apple Silicon (`mps`) or a consumer GPU.
 
+### Cross country zero shot validation (Germany and United Kingdom)
+
+We ran the exact France trained [regional_lstm_200.pt](benchmark/multi_basin/artifacts/regional_lstm_200.pt) checkpoint with zero retraining and zero per station calibration on 25 stratified German catchments (`CAMELS-DE`, covering the 2018 and 2019 droughts) and 25 stratified UK catchments (`NRFA` daily flows paired with `NASA POWER` daily weather, covering the 2022 drought and 2024 wet year).
+
+Measurement file: [cross_country_eval.json](benchmark/multi_basin/results/cross_country_eval.json) · Script: [eval_cross_country.py](benchmark/multi_basin/eval_cross_country.py)
+
+| Cohort (zero retraining, observed weather) | Basins | Period | KGE ↑ | KGE(sqrt) ↑ | NSE ↑ | log NSE ↑ | Low KGE ↑ | 80% Cov | Bias | `Crise Q05` BSS (`+1d` / `+7d` / `+14d`) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| France unseen PUB | 40 | `2022` to `2025` | 0.824 | n/a | 0.744 | 0.905 | 0.450 | 79.3% | 1.010 | `+0.839` / `+0.617` / `+0.583` |
+| **Germany (`CAMELS-DE`)** | 25 | `2017` to `2020` | **0.754** | **0.839** | **0.757** | **0.874** | **0.540** | 71.7% | 0.922 | **`+0.717` / `+0.530` / `+0.404`** |
+| **United Kingdom (`NRFA` + `NASA POWER`)** | 25 | `2022` to `2025` | 0.589 | 0.787 | 0.550 | 0.840 | 0.259 | 62.6% | 0.876 | `+0.663` / `+0.400` / `+0.329` |
+
+**Honest cross border findings and failure modes:**
+
+* **Germany transfers nearly intact out of the box**: catchment averaged `CAMELS-DE` rainfall plus real topography, forest, urban, and dam attributes produced `0.754` median KGE (`0.839` `KGE(sqrt)`, `0.874` log NSE, `1.87` d peak timing error) and stronger low flow KGE (`0.540`) than the French PUB set (`0.450`). The worst station (`DE410130`, Pössnitz at Schwarzheide Ost, `KGE = 0.116`) sits in a small (`49 km²`) high baseflow (`BFI = 0.77`) mining and pumping basin.
+* **UK preserves strong drought ranking while losing peak accuracy to coarse weather**: `log NSE` (`0.840`), `KGE(sqrt)` (`0.787`), and `Crise Q05` BSS (`+0.663` at `+1d`, `+0.329` at `+14d`) stay solid despite zero calibration, but linear `KGE` (`0.589`) drops on flashy northern Scottish Highland catchments (`Cassley 3004`, `Tarff 6011`, `BFI = 0.23`) where coarse `NASA POWER` grid cells miss localized storm peaks and placeholder `forest_frac` (`0.12`) and `karst_frac` (`0.0`) attributes were supplied instead of `CAMELS-GB` chalk and landcover data.
+
 ### Candidate countries with open benchmarks and free live APIs
 
 | Country or region | Historical dataset | Free live river flow API | Notes and validation angle |

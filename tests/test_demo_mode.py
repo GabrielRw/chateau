@@ -405,3 +405,25 @@ def test_fdc_diagnostics_include_all_models():
     }
     for sid, entry in fdc_by_station.items():
         assert expected_keys.issubset(entry.keys()), (sid, set(entry.keys()))
+
+
+def test_cross_country_eval_results_valid():
+    cc_path = (
+        Path(__file__).resolve().parents[1]
+        / "benchmark"
+        / "multi_basin"
+        / "results"
+        / "cross_country_eval.json"
+    )
+    cc = json.loads(cc_path.read_text(encoding="utf-8"))
+    for key in ("uk", "de"):
+        block = cc.get(key) or {}
+        assert int(block.get("n_stations") or 0) >= 20, key
+        ov = block.get("overall_median") or {}
+        for metric in ("kge", "kge_sqrt", "log_nse"):
+            val = ov.get(metric)
+            assert val is not None and -1.0 <= float(val) <= 1.0, (key, metric, val)
+        q05 = (block.get("drought_metrics") or {}).get("crise_q05") or {}
+        for lead in ("+1d", "+7d", "+14d"):
+            bss = (q05.get(lead) or {}).get("bss")
+            assert bss is not None and -5.0 <= float(bss) <= 1.0, (key, lead, bss)

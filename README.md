@@ -238,20 +238,27 @@ Neighboring European basins with oceanic, alpine snow, or karst regimes can be t
 
 ### Cross country zero shot validation (Germany and United Kingdom)
 
-We ran the exact France trained [regional_lstm_200.pt](benchmark/multi_basin/artifacts/regional_lstm_200.pt) checkpoint with zero retraining and zero per station calibration on 25 stratified German catchments (`CAMELS-DE`, covering the 2018 and 2019 droughts) and 25 stratified UK catchments (`NRFA` daily flows paired with `NASA POWER` daily weather, covering the 2022 drought and 2024 wet year).
+We tested both (1) applying the untouched France trained [regional_lstm_200.pt](benchmark/multi_basin/artifacts/regional_lstm_200.pt) directly across borders and (2) upgrading UK inputs to official `NRFA` 1 km catchment rainfall (`data-type=cdr`) plus real bedrock permeability and `lcm2015` landcover attributes and training a single **Pan European `regional_lstm_eu.pt`** on `320` basins (`200` France + `60` Germany truncated at `2016-12-31` + `60` UK truncated at `2021-12-31`). Every test station below is **100% excluded from training** (and German and UK test sets are also unseen in time).
 
-Measurement file: [cross_country_eval.json](benchmark/multi_basin/results/cross_country_eval.json) · Script: [eval_cross_country.py](benchmark/multi_basin/eval_cross_country.py)
+Measurement file: [cross_country_eval.json](benchmark/multi_basin/results/cross_country_eval.json) · Scripts: [eval_cross_country.py](benchmark/multi_basin/eval_cross_country.py) · [train_regional_eu.py](benchmark/multi_basin/train_regional_eu.py)
 
-| Cohort (zero retraining, observed weather) | Basins | Period | KGE ↑ | KGE(sqrt) ↑ | NSE ↑ | log NSE ↑ | Low KGE ↑ | 80% Cov | Bias | `Crise Q05` BSS (`+1d` / `+7d` / `+14d`) |
+| Cohort and model (observed weather) | Basins | Period | KGE ↑ | KGE(sqrt) ↑ | NSE ↑ | log NSE ↑ | Low KGE ↑ | 80% Cov | Bias | `Crise Q05` BSS (`+1d` / `+7d` / `+14d`) |
 |---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
-| France unseen PUB | 40 | `2022` to `2025` | 0.824 | n/a | 0.744 | 0.905 | 0.450 | 79.3% | 1.010 | `+0.839` / `+0.617` / `+0.583` |
-| **Germany (`CAMELS-DE`)** | 25 | `2017` to `2020` | **0.754** | **0.839** | **0.757** | **0.874** | **0.540** | 71.7% | 0.922 | **`+0.717` / `+0.530` / `+0.404`** |
-| **United Kingdom (`NRFA` + `NASA POWER`)** | 25 | `2022` to `2025` | 0.589 | 0.787 | 0.550 | 0.840 | 0.259 | 62.6% | 0.876 | `+0.663` / `+0.400` / `+0.329` |
+| **DE**: Official `CAMELS-DE` `HBV` (open loop) | 25 | `2017` to `2020` | 0.660 | 0.796 | 0.713 | 0.492 | -0.388 | 0.0% | 0.902 | n/a |
+| **DE**: Official `CAMELS-DE` `LSTM` (1,582 DE, open loop) | 25 | `2017` to `2020` | 0.761 | 0.804 | **0.874** | 0.845 | 0.438 | 0.0% | 0.980 | n/a |
+| **DE**: Chat'eau `regional_lstm_200` (FR only, 14d) | 25 | `2017` to `2020` | 0.754 | 0.839 | 0.757 | 0.874 | 0.540 | 71.7% | 0.922 | `+0.717` / `+0.530` / `+0.404` |
+| **DE**: Chat'eau `regional_lstm_eu` (320 EU, 14d) | 25 | `2017` to `2020` | **0.866** | **0.922** | 0.851 | **0.923** | **0.713** | **77.7%** | **0.986** | **`+0.778` / `+0.578` / `+0.522`** |
+| **UK**: Chat'eau `regional_lstm_200` (`NASA POWER` rain) | 25 | `2022` to `2025` | 0.589 | 0.787 | 0.550 | 0.840 | 0.259 | 62.6% | 0.876 | `+0.663` / `+0.400` / `+0.329` |
+| **UK**: Chat'eau `regional_lstm_200` (`NRFA cdr` rain) | 25 | `2022` to `2025` | 0.694 | 0.845 | 0.694 | 0.900 | 0.244 | 63.8% | 0.903 | `+0.694` / `+0.459` / `+0.373` |
+| **UK**: Chat'eau `regional_lstm_eu` (`NRFA cdr`, 320 EU, 14d) | 25 | `2022` to `2025` | **0.848** | **0.925** | **0.797** | **0.944** | **0.453** | **73.1%** | **0.996** | **`+0.743` / `+0.565` / `+0.505`** |
+| **FR PUB**: `regional_lstm_200` (FR only, ref.) | 40 | `2022` to `2025` | **0.824** | n/a | 0.744 | 0.905 | 0.450 | **79.3%** | 1.010 | `+0.839` / **`+0.617`** / **`+0.583`** |
+| **FR PUB**: `regional_lstm_eu` (320 EU, check) | 40 | `2022` to `2025` | 0.822 | 0.899 | **0.753** | **0.910** | **0.488** | 78.9% | **1.000** | **`+0.842`** / `+0.606` / `+0.578` |
 
-**Honest cross border findings and failure modes:**
+**Honest scientific caveats and trade offs:**
 
-* **Germany transfers nearly intact out of the box**: catchment averaged `CAMELS-DE` rainfall plus real topography, forest, urban, and dam attributes produced `0.754` median KGE (`0.839` `KGE(sqrt)`, `0.874` log NSE, `1.87` d peak timing error) and stronger low flow KGE (`0.540`) than the French PUB set (`0.450`). The worst station (`DE410130`, Pössnitz at Schwarzheide Ost, `KGE = 0.116`) sits in a small (`49 km²`) high baseflow (`BFI = 0.77`) mining and pumping basin.
-* **UK preserves strong drought ranking while losing peak accuracy to coarse weather**: `log NSE` (`0.840`), `KGE(sqrt)` (`0.787`), and `Crise Q05` BSS (`+0.663` at `+1d`, `+0.329` at `+14d`) stay solid despite zero calibration, but linear `KGE` (`0.589`) drops on flashy northern Scottish Highland catchments (`Cassley 3004`, `Tarff 6011`, `BFI = 0.23`) where coarse `NASA POWER` grid cells miss localized storm peaks and placeholder `forest_frac` (`0.12`) and `karst_frac` (`0.0`) attributes were supplied instead of `CAMELS-GB` chalk and landcover data.
+* **Open loop versus 14 day forecast**: the official `CAMELS-DE` `HBV` and `LSTM` baselines simulate strictly from weather with no recent river flow assimilation, whereas Chat'eau conditions on the prior 180 days of observed flow. That explains why Chat'eau leads on low flow and recession metrics (`log NSE`, `Low KGE`, `KGE(sqrt)`), while the Germany trained open loop `LSTM` (`1,582` basins) still slightly leads peak dominated `NSE` (`0.874` vs `0.851`).
+* **Data quality alone mattered hugely in the UK**: swapping coarse `NASA POWER` grid rainfall for `NRFA` 1 km catchment rainfall (`cdr`) and real permeability and landcover attributes lifted even the untouched France only model from `0.589` to `0.694` KGE (`+0.105`) and `0.550` to `0.694` NSE (`+0.144`). Pan European training then jumped it to `0.848` KGE, `0.925` `KGE(sqrt)`, `0.944` `log NSE`, and `0.996` mass balance bias.
+* **Small France regression trade off**: on the 40 unseen French PUB basins, `regional_lstm_eu` essentially matched or beat `regional_lstm_200` (`NSE` `+0.009`, `log NSE` `+0.005`, `Low KGE` `+0.038`, `bias = 1.000`), while on the 30 seen French benchmark stations NWP KGE dipped slightly (`0.867` to `0.841`) because the same `128` hidden unit capacity is now shared across three countries.
 
 ### Candidate countries with open benchmarks and free live APIs
 

@@ -312,6 +312,27 @@ def compute_lead_day_skill(hydro_df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _render_model_tickboxes(
+    key_prefix: str,
+    *,
+    default_models: set[str] | None = None,
+) -> list[str]:
+    """Render 8 model tick boxes in 2 rows of 4 columns and return selected model keys."""
+    selected: list[str] = []
+    rows = [MODEL_ORDER[:4], MODEL_ORDER[4:]]
+    for row_models in rows:
+        cols = st.columns(4)
+        for col, model in zip(cols, row_models):
+            default_val = True if default_models is None else (model in default_models)
+            if col.checkbox(
+                MODEL_LABELS[model],
+                value=default_val,
+                key=f"{key_prefix}_{model}",
+            ):
+                selected.append(model)
+    return selected
+
+
 def _render_lead_day_skill(hydro_df: pd.DataFrame) -> None:
     skill_df = compute_lead_day_skill(hydro_df)
     if skill_df.empty:
@@ -327,17 +348,22 @@ def _render_lead_day_skill(hydro_df: pd.DataFrame) -> None:
         )
         or "Median KGE (higher is better)"
     )
+    selected_models = _render_model_tickboxes("lead_show")
+    if not selected_models:
+        st.info("Tick at least one model above to display the lead day skill curve.")
+        return
+
     use_kge = metric_choice.startswith("Median KGE")
     value_col = "median_kge" if use_kge else "median_mae"
     y_title = "Median KGE" if use_kge else "Median MAE (m³/s)"
 
-    plot_df = skill_df.dropna(subset=[value_col]).copy()
+    plot_df = skill_df[skill_df["model"].isin(selected_models)].dropna(subset=[value_col]).copy()
     if plot_df.empty:
-        st.info("No finite skill metrics are available by lead day.")
+        st.info("No finite skill metrics are available by lead day for the selected models.")
         return
 
-    model_domain = [MODEL_LABELS[m] for m in MODEL_ORDER]
-    dash_ranges = [[2, 3] if m in DETERMINISTIC_MODELS else [6, 3] for m in MODEL_ORDER]
+    model_domain = [MODEL_LABELS[m] for m in selected_models]
+    dash_ranges = [[2, 3] if m in DETERMINISTIC_MODELS else [6, 3] for m in selected_models]
     chart = (
         alt.Chart(
             alt.Data(
@@ -370,7 +396,7 @@ def _render_lead_day_skill(hydro_df: pd.DataFrame) -> None:
                     domain=model_domain,
                     range=[MODEL_COLORS[label] for label in model_domain],
                 ),
-                legend=alt.Legend(title=None, orient="top", symbolOpacity=1, labelLimit=200),
+                legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
             ),
             strokeDash=alt.StrokeDash(
                 "model:N",
@@ -645,17 +671,19 @@ def _head_to_head(df: pd.DataFrame, baseline: str) -> list[tuple[str, int, int]]
     return results
 
 
-def _gr6j_wins_over_lstm(
-    df: pd.DataFrame, stations_by_id: dict[str, dict[str, Any]]
+def _gr6j_wins_over_model(
+    df: pd.DataFrame,
+    stations_by_id: dict[str, dict[str, Any]],
+    challenger: str,
 ) -> list[dict[str, Any]]:
     piv = df.pivot(index="station_id", columns="model", values="kge")
-    if "gr6j_cemaneige" not in piv.columns or "regional_lstm" not in piv.columns:
+    if "gr6j_cemaneige" not in piv.columns or challenger not in piv.columns:
         return []
     rows = []
     for station_id, row in piv.iterrows():
         gr6j_kge = row["gr6j_cemaneige"]
-        lstm_kge = row["regional_lstm"]
-        if pd.notna(gr6j_kge) and pd.notna(lstm_kge) and gr6j_kge > lstm_kge:
+        ch_kge = row[challenger]
+        if pd.notna(gr6j_kge) and pd.notna(ch_kge) and gr6j_kge > ch_kge:
             meta = stations_by_id.get(station_id, {})
             rows.append(
                 {
@@ -663,10 +691,10 @@ def _gr6j_wins_over_lstm(
                     "name": meta.get("name", station_id),
                     "regime": REGIME_LABELS.get(meta.get("regime", ""), meta.get("regime", "")),
                     "gr6j_kge": float(gr6j_kge),
-                    "lstm_kge": float(lstm_kge),
+                    "challenger_kge": float(ch_kge),
                 }
             )
-    return sorted(rows, key=lambda item: item["gr6j_kge"] - item["lstm_kge"], reverse=True)
+    return sorted(rows, key=lambda item: item["gr6j_kge"] - item["challenger_kge"], reverse=True)
 
 
 def RenderBenchmark() -> None:
@@ -787,61 +815,65 @@ def RenderBenchmark() -> None:
         )
 
         st.subheader("Median KGE by hydrological regime", anchor=False)
-        by_regime = summary["by_regime"][mode]
-        regime_chart_rows = []
-        regime_table_rows = []
-        for regime_key, regime_name in REGIME_LABELS.items():
-            stats_by_model = by_regime[regime_key]
-            table_row: dict[str, Any] = {"Regime": regime_name}
-            best_model = max(MODEL_ORDER, key=lambda m: stats_by_model[m]["kge_median"])
-            for model in MODEL_ORDER:
-                kge_val = float(stats_by_model[model]["kge_median"])
-                table_row[MODEL_LABELS[model]] = round(kge_val, 3)
-                regime_chart_rows.append(
-                    {
-                        "Regime": regime_name,
-                        "Model": MODEL_LABELS[model],
-                        "Median KGE": kge_val,
-                    }
-                )
-            table_row["Winner"] = MODEL_LABELS[best_model]
-            regime_table_rows.append(table_row)
+        regime_selected = _render_model_tickboxes("regime_show")
+        if not regime_selected:
+            st.info("Tick at least one model above to display the regime comparison.")
+        else:
+            by_regime = summary["by_regime"][mode]
+            regime_chart_rows = []
+            regime_table_rows = []
+            for regime_key, regime_name in REGIME_LABELS.items():
+                stats_by_model = by_regime[regime_key]
+                table_row: dict[str, Any] = {"Regime": regime_name}
+                best_model = max(regime_selected, key=lambda m: stats_by_model[m]["kge_median"])
+                for model in regime_selected:
+                    kge_val = float(stats_by_model[model]["kge_median"])
+                    table_row[MODEL_LABELS[model]] = round(kge_val, 3)
+                    regime_chart_rows.append(
+                        {
+                            "Regime": regime_name,
+                            "Model": MODEL_LABELS[model],
+                            "Median KGE": kge_val,
+                        }
+                    )
+                table_row["Winner"] = MODEL_LABELS[best_model]
+                regime_table_rows.append(table_row)
 
-        model_domain = [MODEL_LABELS[m] for m in MODEL_ORDER]
-        regime_chart = (
-            alt.Chart(alt.Data(values=regime_chart_rows))
-            .mark_bar(cornerRadiusEnd=3)
-            .encode(
-                y=alt.Y(
-                    "Model:N",
-                    sort=model_domain,
-                    title=None,
-                    axis=alt.Axis(labelLimit=180),
-                ),
-                x=alt.X("Median KGE:Q", title="Median KGE (higher is better)"),
-                color=alt.Color(
-                    "Model:N",
-                    scale=alt.Scale(
-                        domain=model_domain,
-                        range=[MODEL_COLORS[label] for label in model_domain],
+            model_domain = [MODEL_LABELS[m] for m in regime_selected]
+            regime_chart = (
+                alt.Chart(alt.Data(values=regime_chart_rows))
+                .mark_bar(cornerRadiusEnd=3)
+                .encode(
+                    y=alt.Y(
+                        "Model:N",
+                        sort=model_domain,
+                        title=None,
+                        axis=alt.Axis(labelLimit=180),
                     ),
-                    legend=None,
-                ),
-                row=alt.Row(
-                    "Regime:N",
-                    title=None,
-                    header=alt.Header(labelAngle=0, labelAlign="left", labelFontWeight="bold"),
-                ),
-                tooltip=[
-                    alt.Tooltip("Regime:N"),
-                    alt.Tooltip("Model:N"),
-                    alt.Tooltip("Median KGE:Q", format=".3f"),
-                ],
+                    x=alt.X("Median KGE:Q", title="Median KGE (higher is better)"),
+                    color=alt.Color(
+                        "Model:N",
+                        scale=alt.Scale(
+                            domain=model_domain,
+                            range=[MODEL_COLORS[label] for label in model_domain],
+                        ),
+                        legend=None,
+                    ),
+                    row=alt.Row(
+                        "Regime:N",
+                        title=None,
+                        header=alt.Header(labelAngle=0, labelAlign="left", labelFontWeight="bold"),
+                    ),
+                    tooltip=[
+                        alt.Tooltip("Regime:N"),
+                        alt.Tooltip("Model:N"),
+                        alt.Tooltip("Median KGE:Q", format=".3f"),
+                    ],
+                )
+                .properties(height=max(90, 22 * len(regime_selected)))
             )
-            .properties(height=120)
-        )
-        st.altair_chart(regime_chart, width="stretch")
-        st.dataframe(pd.DataFrame(regime_table_rows), hide_index=True, width="stretch")
+            st.altair_chart(regime_chart, width="stretch")
+            st.dataframe(pd.DataFrame(regime_table_rows), hide_index=True, width="stretch")
 
         if mode == "nwp":
             hydro_df = load_backtest_hydrographs()
@@ -863,22 +895,47 @@ def RenderBenchmark() -> None:
                     f"* {MODEL_LABELS[model]}: **{wins}/30** wins (assimilated GR6J wins {losses}/30)"
                 )
 
-        gr6j_over_lstm = _gr6j_wins_over_lstm(mode_df, stations_by_id)
+        gr6j_over_ens = _gr6j_wins_over_model(mode_df, stations_by_id, "ensemble_3fam_global")
+        gr6j_over_lstm = _gr6j_wins_over_model(mode_df, stations_by_id, "regional_lstm")
+        if gr6j_over_ens:
+            st.markdown("**Basins where open loop GR6J beats Quantile Ensemble**")
+            for item in gr6j_over_ens:
+                st.write(
+                    f"* `{item['station_id']}` ({item['name']}, {item['regime']}): "
+                    f"GR6J **{item['gr6j_kge']:.3f}** vs Quantile Ensemble {item['challenger_kge']:.3f}"
+                )
         if gr6j_over_lstm:
             st.markdown("**Basins where open loop GR6J beats Regional LSTM**")
             for item in gr6j_over_lstm:
                 st.write(
                     f"* `{item['station_id']}` ({item['name']}, {item['regime']}): "
-                    f"GR6J **{item['gr6j_kge']:.3f}** vs LSTM {item['lstm_kge']:.3f}"
+                    f"GR6J **{item['gr6j_kge']:.3f}** vs Regional LSTM {item['challenger_kge']:.3f}"
                 )
 
-        st.info(
-            "Methodological caveats: GR6J used single point OpenMeteo forcing and the Python port "
-            "calibrated with maxiter=40 on KGE over 2012 to 2019, not catchment averaged SAFRAN "
-            "forcing or full airGR log NSE optimization. Both GR6J variants emit deterministic point "
-            "forecasts (80% coverage is 0.00, so quantile CRPS equals MAE). Neural models were "
-            "trained on observed weather and evaluated out of sample on 2022-06-01 to 2025-11-30."
-        )
+        with st.container(border=True):
+            st.markdown("**Methodological caveats for hydrologists**")
+            st.markdown(
+                "* **Why GR6J scores lower here than operational `airGR`:** open loop GR6J runs "
+                "across the held out years with no discharge updating (`GR6J assim.` jumps from "
+                "`0.510` to `0.687` KGE with simple exponential residual decay, still simpler than "
+                "operational `PREMHYCE` state updating). Forcing comes from single point OpenMeteo "
+                "coordinates rather than basin averaged `SAFRAN`, and parameters were fitted by "
+                "Python `differential_evolution(maxiter=40)` on raw KGE rather than full `airGR` "
+                "calibration on `KGE(sqrt(Q))` or `NSE(log Q)`, which largely explains the negative "
+                "low flow KGE (`-1.855`). Both GR6J variants emit deterministic point forecasts "
+                "(`coverage_80 = 0.00`, so quantile CRPS equals MAE).\n"
+                "* **Leakage and split hygiene:** all splits are strictly chronological (`2012` to "
+                "`2019` train and calibration, `2020` to `2021` validation, conformal margins, and "
+                "ensemble weights, `2022-06-01` to `2025-11-30` held out test). The primary mode "
+                "uses archived operational OpenMeteo NWP forecasts (never future observed weather), "
+                "and flow normalization thresholds (`q_mean`, `q20`, `q90`) come strictly from "
+                "`2012` to `2019`.\n"
+                "* **Known regime trade offs:** `Quantile Ensemble` leads overall (`0.845` KGE, "
+                "`0.250` CRPS) and lifts `mediterranean_dry` from `0.525` to `0.657`, but trails "
+                "`Regional LSTM` on `alpine_snow` (`0.788` vs `0.847`) because global weights blend "
+                "across all 5 regimes (6 stations per regime was too small for per regime weights to "
+                "generalize better)."
+            )
         with st.container(border=True):
             st.markdown("**Benchmark protocol and model inputs**")
             st.markdown(
@@ -973,73 +1030,78 @@ def RenderBenchmark() -> None:
         if hydro_df is not None:
             _render_station_hydrograph(selected_id, hydro_df)
 
-        st_df = mode_df[mode_df["station_id"] == selected_id].copy()
-        st_df["order"] = st_df["model"].map({m: i for i, m in enumerate(MODEL_ORDER)})
-        st_df = st_df.sort_values("order")
+        st.subheader("Station metrics and KGE comparison", anchor=False)
+        station_selected = _render_model_tickboxes("station_show")
+        if not station_selected:
+            st.info("Tick at least one model above to display the station comparison.")
+        else:
+            st_df = mode_df[(mode_df["station_id"] == selected_id) & (mode_df["model"].isin(station_selected))].copy()
+            st_df["order"] = st_df["model"].map({m: i for i, m in enumerate(station_selected)})
+            st_df = st_df.sort_values("order")
 
-        st_table = pd.DataFrame(
-            {
-                "Model": [MODEL_LABELS[m] for m in st_df["model"]],
-                "KGE": st_df["kge"].values,
-                "NSE": st_df["nse"].values,
-                "log NSE": st_df["log_nse"].values,
-                "MAE": st_df["mae"].values,
-                "CRPS": st_df["crps"].values,
-                "Cov 80%": st_df["coverage_80"].values,
-                "Peak (d)": st_df["peak_timing_mae_days"].values,
-                "Low KGE": st_df["low_kge"].values,
-                "High KGE": st_df["high_kge"].values,
-            }
-        )
-        st.dataframe(
-            st_table,
-            hide_index=True,
-            width="stretch",
-            column_config={
-                "KGE": st.column_config.NumberColumn(format="%.3f"),
-                "NSE": st.column_config.NumberColumn(format="%.3f"),
-                "log NSE": st.column_config.NumberColumn(format="%.3f"),
-                "MAE": st.column_config.NumberColumn(format="%.3f"),
-                "CRPS": st.column_config.NumberColumn(format="%.3f"),
-                "Cov 80%": st.column_config.NumberColumn(format="%.2f"),
-                "Peak (d)": st.column_config.NumberColumn(format="%.2f"),
-                "Low KGE": st.column_config.NumberColumn(format="%.3f"),
-                "High KGE": st.column_config.NumberColumn(format="%.3f"),
-            },
-        )
+            st_table = pd.DataFrame(
+                {
+                    "Model": [MODEL_LABELS[m] for m in st_df["model"]],
+                    "KGE": st_df["kge"].values,
+                    "NSE": st_df["nse"].values,
+                    "log NSE": st_df["log_nse"].values,
+                    "MAE": st_df["mae"].values,
+                    "CRPS": st_df["crps"].values,
+                    "Cov 80%": st_df["coverage_80"].values,
+                    "Peak (d)": st_df["peak_timing_mae_days"].values,
+                    "Low KGE": st_df["low_kge"].values,
+                    "High KGE": st_df["high_kge"].values,
+                }
+            )
+            st.dataframe(
+                st_table,
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "KGE": st.column_config.NumberColumn(format="%.3f"),
+                    "NSE": st.column_config.NumberColumn(format="%.3f"),
+                    "log NSE": st.column_config.NumberColumn(format="%.3f"),
+                    "MAE": st.column_config.NumberColumn(format="%.3f"),
+                    "CRPS": st.column_config.NumberColumn(format="%.3f"),
+                    "Cov 80%": st.column_config.NumberColumn(format="%.2f"),
+                    "Peak (d)": st.column_config.NumberColumn(format="%.2f"),
+                    "Low KGE": st.column_config.NumberColumn(format="%.3f"),
+                    "High KGE": st.column_config.NumberColumn(format="%.3f"),
+                },
+            )
 
-        model_domain = [MODEL_LABELS[m] for m in MODEL_ORDER]
-        st_chart = (
-            alt.Chart(
-                alt.Data(
-                    values=[
-                        {"Model": MODEL_LABELS[row["model"]], "KGE": float(row["kge"])}
-                        for _, row in st_df.iterrows()
-                    ]
+            model_domain = [MODEL_LABELS[m] for m in station_selected]
+            st_chart = (
+                alt.Chart(
+                    alt.Data(
+                        values=[
+                            {"Model": MODEL_LABELS[row["model"]], "KGE": float(row["kge"])}
+                            for _, row in st_df.iterrows()
+                        ]
+                    )
                 )
-            )
-            .mark_bar(cornerRadiusEnd=3)
-            .encode(
-                y=alt.Y(
-                    "Model:N",
-                    sort=model_domain,
-                    title=None,
-                    axis=alt.Axis(labelLimit=180),
-                ),
-                x=alt.X("KGE:Q", title=f"KGE at {selected_id} ({weather_label})"),
-                color=alt.Color(
-                    "Model:N",
-                    scale=alt.Scale(
-                        domain=model_domain,
-                        range=[MODEL_COLORS[label] for label in model_domain],
+                .mark_bar(cornerRadiusEnd=3)
+                .encode(
+                    y=alt.Y(
+                        "Model:N",
+                        sort=model_domain,
+                        title=None,
+                        axis=alt.Axis(labelLimit=180),
                     ),
-                    legend=None,
-                ),
-                tooltip=[
-                    alt.Tooltip("Model:N"),
-                    alt.Tooltip("KGE:Q", format=".3f"),
-                ],
+                    x=alt.X("KGE:Q", title=f"KGE at {selected_id} ({weather_label})"),
+                    color=alt.Color(
+                        "Model:N",
+                        scale=alt.Scale(
+                            domain=model_domain,
+                            range=[MODEL_COLORS[label] for label in model_domain],
+                        ),
+                        legend=None,
+                    ),
+                    tooltip=[
+                        alt.Tooltip("Model:N"),
+                        alt.Tooltip("KGE:Q", format=".3f"),
+                    ],
+                )
+                .properties(height=max(120, 30 * len(station_selected)))
             )
-            .properties(height=240)
-        )
-        st.altair_chart(st_chart, width="stretch")
+            st.altair_chart(st_chart, width="stretch")

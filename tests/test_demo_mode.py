@@ -54,6 +54,12 @@ def test_demo_mode_shows_benchmark_only_without_sidebar():
             "Median MAE (lower is better)"
         ).run()
         assert not app.exception
+        app.checkbox(key="regime_show_gr6j_cemaneige").set_value(False).run()
+        assert not app.exception
+        app.checkbox(key="lead_show_gr6j_cemaneige").set_value(False).run()
+        assert not app.exception
+        app.checkbox(key="station_show_gr6j_cemaneige").set_value(False).run()
+        assert not app.exception
 
         app.segmented_control(key="benchmark_weather_mode").set_value(
             "Observed weather (diagnostic)"

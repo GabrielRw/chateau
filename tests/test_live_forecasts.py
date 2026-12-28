@@ -309,3 +309,89 @@ def test_monthly_thresholds_schema_and_seasonal_classification() -> None:
     )
     assert abs(sum(probs.values()) - 1.0) < 1e-9
     assert probs.get("Crise", 0.0) > 0.0 and probs.get("Alerte Renforcée", 0.0) > 0.0
+
+
+def test_esp_climate_grid_and_leap_year_scenarios():
+    from benchmark.multi_basin.seasonal_90d import (
+        ESP_GRID_PATH,
+        ESP_YEARS,
+        extract_esp_weather_scenarios,
+        load_esp_climate_grid,
+        nearest_grid_cell,
+    )
+
+    assert ESP_GRID_PATH.is_file()
+    grid = load_esp_climate_grid(ESP_GRID_PATH)
+    assert grid["precip_mm"].ndim == 2
+    assert grid["precip_mm"].shape == grid["temp_c"].shape
+    assert grid["lats"].shape[0] >= 50
+
+    idx = nearest_grid_cell(48.85, 2.35, grid["lats"], grid["lons"])
+    leap_dates = pd.date_range("2024-02-26", periods=6, freq="D")
+    p_scen, t_scen = extract_esp_weather_scenarios(grid, idx, leap_dates, years=ESP_YEARS)
+    assert p_scen.shape == (len(ESP_YEARS), 6)
+    assert t_scen.shape == (len(ESP_YEARS), 6)
+    assert np.all(np.isfinite(p_scen)) and np.all(np.isfinite(t_scen))
+    assert np.all(p_scen >= 0.0)
+
+
+def test_live_forecasts_90d_schema_and_monotonicity():
+    import gzip
+
+    path = REPO_ROOT / "benchmark" / "multi_basin" / "results" / "live_forecasts_90d.json.gz"
+    assert path.is_file()
+    assert path.stat().st_size < 1_000_000
+    payload = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+    assert payload["horizon_days"] == 90
+    assert payload["nwp_days"] == 14
+    assert len(payload["forecast_dates"]) == 90
+    stations = payload["stations"]
+    assert len(stations) >= 600
+    sample_sid, rec = next(iter(stations.items()))
+    assert sample_sid
+    p10 = np.asarray(rec["p10"], dtype=np.float64)
+    p50 = np.asarray(rec["p50"], dtype=np.float64)
+    p90 = np.asarray(rec["p90"], dtype=np.float64)
+    assert p10.shape == (90,) and p50.shape == (90,) and p90.shape == (90,)
+    assert np.all(np.isfinite(p50))
+    assert np.all(p10 <= p50 + 1e-6)
+    assert np.all(p50 <= p90 + 1e-6)
+
+
+def test_rollout_90d_esp_batch_monotonic():
+    from model.hydro.regional_lstm import RegionalLSTMForecaster
+    from benchmark.multi_basin.seasonal_90d import (
+        ESP_GRID_PATH,
+        _prepare_station_esp_inputs,
+        load_esp_climate_grid,
+        rollout_90d_esp_batch,
+    )
+
+    grid = load_esp_climate_grid(ESP_GRID_PATH)
+    model = RegionalLSTMForecaster.load(
+        REPO_ROOT / "benchmark" / "multi_basin" / "artifacts" / "regional_lstm_200.pt"
+    )
+    meta = json.loads((REPO_ROOT / "benchmark" / "multi_basin" / "stations_all.json").read_text())[0]
+    issued = date(2026, 12, 28)
+    idx = pd.date_range(pd.Timestamp(issued) - pd.Timedelta(days=365), pd.Timestamp(issued) + pd.Timedelta(days=14), freq="D")
+    df = pd.DataFrame(
+        {
+            "flow_m3s": np.full(len(idx), float(meta["q_mean_train"])),
+            "precip_obs": np.full(len(idx), 2.0),
+            "temp_obs": np.full(len(idx), 10.0),
+            "precip_nwp": np.full(len(idx), 3.0),
+            "temp_nwp": np.full(len(idx), 8.0),
+        },
+        index=idx,
+    )
+    nwp_vals = np.full(14, float(meta["q_mean_train"]))
+    item = _prepare_station_esp_inputs(
+        model, df, meta, issued, grid, nwp_p10_p50_p90=(nwp_vals * 0.85, nwp_vals, nwp_vals * 1.15)
+    )
+    assert item is not None
+    out = rollout_90d_esp_batch(model, [(meta["station_id"], item)], device="cpu", batch_size=16)
+    res = out[meta["station_id"]]
+    assert res["p50"].shape == (90,)
+    assert np.all(res["p10"] <= res["p50"] + 1e-6)
+    assert np.all(res["p50"] <= res["p90"] + 1e-6)
+    assert np.all(np.isfinite(res["p50"]))

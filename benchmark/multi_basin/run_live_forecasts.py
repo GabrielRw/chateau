@@ -654,6 +654,8 @@ def run_live_pipeline(
     history_dates = [d.date().isoformat() for d in hist_idx]
 
     stations_out: dict[str, Any] = {}
+    frames_by_id: dict[str, pd.DataFrame] = {}
+    nwp_14d_by_id: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     ok_flow = 0
     ok_weather = 0
     for meta in stations:
@@ -677,6 +679,12 @@ def run_live_pipeline(
             forecasts_entry["regional_lstm"] = {
                 k: _round_list(lstm_pred[k][0], 3) for k in ("p10", "p50", "p90")
             }
+            frames_by_id[sid] = df
+            nwp_14d_by_id[sid] = (
+                lstm_pred["p10"][0],
+                lstm_pred["p50"][0],
+                lstm_pred["p90"][0],
+            )
             if sid in bench_ids and sid in gr6j_params:
                 bmeta = bench30_map[sid]
                 gr6j_open, gr6j_assim, sim_at_t0 = _run_gr6j_live(
@@ -749,6 +757,20 @@ def run_live_pipeline(
         f"weather={ok_weather}/{len(stations)} in {payload['runtime_seconds']:.1f}s.",
         flush=True,
     )
+    try:
+        from benchmark.multi_basin.seasonal_90d import run_live_seasonal_90d
+
+        run_live_seasonal_90d(
+            lstm,
+            stations,
+            frames_by_id,
+            nwp_14d_by_id,
+            issued_at,
+            device="cpu",
+            checkpoint_name=lstm_ckpt.name,
+        )
+    except Exception as exc:
+        print(f"  Warning: failed to generate 90 day ESP forecasts: {exc}", flush=True)
     try:
         from benchmark.multi_basin.vigieau_zones import fetch_and_save_vigieau_zones
 

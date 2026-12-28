@@ -873,6 +873,113 @@ def load_zero_shot_pub_eval() -> dict[str, Any] | None:
         return None
 
 
+@st.cache_data(show_spinner=False)
+def _load_live_forecasts_90d_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "live_forecasts_90d.json.gz"
+    return json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+
+
+def load_live_forecasts_90d() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "live_forecasts_90d.json.gz"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_live_forecasts_90d_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+@st.cache_data(show_spinner=False)
+def _load_seasonal_90d_eval_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "seasonal_90d_eval.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_seasonal_90d_eval() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "seasonal_90d_eval.json"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_seasonal_90d_eval_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+def _render_seasonal_90d_section(eval_data: dict[str, Any]) -> None:
+    ov = eval_data.get("overall") or {}
+    by_lead = eval_data.get("by_lead_bucket") or {}
+    n_st = int(eval_data.get("n_stations", 30))
+    n_iss = int(eval_data.get("n_issue_dates", 12))
+
+    st.subheader(
+        f"90 day seasonal ESP skill vs climatology ({n_st} basins, {n_iss} quarterly issues)",
+        anchor=False,
+    )
+    st.caption(
+        "Evaluates autoregressive Regional LSTM 200 rolled out to 90 days across 11 historical "
+        "climate years (2011 to 2021) after a 14 day weather forecast, compared with 2012 to 2019 "
+        "day of year climatology."
+    )
+    k1, k2, k3, k4 = st.columns(4)
+    ek, ck = ov.get("esp_kge_median"), ov.get("clim_kge_median")
+    em, cm = ov.get("esp_mae_median"), ov.get("clim_mae_median")
+    crpss = ov.get("crpss_vs_clim")
+    cov = ov.get("esp_coverage_80_median")
+    k1.metric(
+        "90 day ESP KGE",
+        f"{ek:.3f}" if ek is not None else "n/a",
+        f"{ek - ck:+.3f} vs climatology" if (ek is not None and ck is not None) else None,
+    )
+    k2.metric(
+        "CRPSS vs climatology",
+        f"{crpss:+.3f}" if crpss is not None else "n/a",
+        "Positive beats climatology",
+    )
+    k3.metric(
+        "90 day MAE (m³/s)",
+        f"{em:.3f}" if em is not None else "n/a",
+        f"{em - cm:+.3f} vs climatology" if (em is not None and cm is not None) else None,
+        delta_color="inverse",
+    )
+    k4.metric(
+        "Raw ESP 80% coverage",
+        f"{cov * 100:.1f}%" if cov is not None else "n/a",
+        "Underdispersive past day 14",
+        delta_color="off",
+    )
+    rows = []
+    for label in ("1 to 14d", "15 to 30d", "31 to 60d", "61 to 90d"):
+        s = by_lead.get(label)
+        if not s:
+            continue
+        rows.append(
+            {
+                "Lead window": label,
+                "ESP KGE": s.get("esp_kge"),
+                "Clim KGE": s.get("clim_kge"),
+                "ESP MAE": s.get("esp_mae"),
+                "Clim MAE": s.get("clim_mae"),
+                "ESP CRPS": s.get("esp_crps"),
+                "Clim CRPS": s.get("clim_crps"),
+                "CRPSS": s.get("crpss"),
+                "Cov 80%": f"{s['esp_coverage_80'] * 100:.1f}%"
+                if s.get("esp_coverage_80") is not None
+                else "n/a",
+            }
+        )
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption(
+        "Caveat: raw 11 year weather scenarios capture climate variability without autoregressive "
+        "model error variance, so the 80% interval is underdispersive beyond day 14 (35% to 51%). "
+        "Operational PREMHYCE applies statistical post processing to widen seasonal spreads."
+    )
+
+
 def _render_zero_shot_pub_section(pub_eval: dict[str, Any]) -> None:
     n_pub = int(pub_eval.get("n_pub_stations", 0))
     ov = pub_eval.get("overall_median_observed") or {}
@@ -1015,28 +1122,46 @@ def _build_live_drought_snapshot(
     live_payload: dict[str, Any],
     lead_day: int,
     model_key: str,
+    live_90d_payload: dict[str, Any] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], str | None]:
     """Extract per station live forecast flow and latest observed metadata for one lead day."""
     idx = max(0, int(lead_day) - 1)
     shared_fcst_dates = live_payload.get("forecast_dates") or []
     stations_map = live_payload.get("stations") or {}
+    use_90d = (
+        model_key == "regional_lstm"
+        and live_90d_payload is not None
+        and idx >= 14
+    )
+    dates_90d = (live_90d_payload or {}).get("forecast_dates") or []
+    stations_90d = (live_90d_payload or {}).get("stations") or {}
+
     snap: dict[str, dict[str, Any]] = {}
     target_date: str | None = None
     for sid, entry in stations_map.items():
-        fcst_dates = entry.get("forecast_dates") or shared_fcst_dates
-        if idx >= len(fcst_dates):
-            continue
-        td = str(fcst_dates[idx])
+        vig = entry.get("vigieau") or {}
+        if use_90d:
+            rec90 = stations_90d.get(str(sid)) or {}
+            p50_list = rec90.get("p50") or []
+            p10_list = rec90.get("p10") or []
+            p90_list = rec90.get("p90") or []
+            if idx >= len(dates_90d) or idx >= len(p50_list):
+                continue
+            td = str(dates_90d[idx])
+        else:
+            fcst_dates = entry.get("forecast_dates") or shared_fcst_dates
+            if idx >= len(fcst_dates):
+                continue
+            td = str(fcst_dates[idx])
+            model_data = (entry.get("forecasts") or {}).get(model_key) or {}
+            p50_list = model_data.get("p50") or []
+            p10_list = model_data.get("p10") or []
+            p90_list = model_data.get("p90") or []
         if target_date is None:
             target_date = td
-        model_data = (entry.get("forecasts") or {}).get(model_key) or {}
-        p50_list = model_data.get("p50") or []
-        p10_list = model_data.get("p10") or []
-        p90_list = model_data.get("p90") or []
         flow_val = p50_list[idx] if idx < len(p50_list) else None
         p10_val = p10_list[idx] if idx < len(p10_list) else None
         p90_val = p90_list[idx] if idx < len(p90_list) else None
-        vig = entry.get("vigieau") or {}
         snap[str(sid)] = {
             "flow": float(flow_val) if flow_val is not None else None,
             "p10": float(p10_val) if p10_val is not None else None,
@@ -1052,21 +1177,204 @@ def _build_live_drought_snapshot(
     return snap, target_date
 
 
+def _render_live_station_hydrograph_90d(
+    selected_id: str,
+    live_payload: dict[str, Any],
+    live_90d_payload: dict[str, Any],
+    station_meta: dict[str, Any] | None = None,
+) -> None:
+    """Render 30d Hub'Eau observations, days 1 to 14 NWP, and days 15 to 90 seasonal ESP."""
+    entry = (live_payload.get("stations") or {}).get(selected_id) or {}
+    rec90 = (live_90d_payload.get("stations") or {}).get(selected_id) or {}
+    fcst_dates = live_90d_payload.get("forecast_dates") or []
+    p10s = rec90.get("p10") or []
+    p50s = rec90.get("p50") or []
+    p90s = rec90.get("p90") or []
+    if not fcst_dates or not p50s:
+        st.info("No 90 day seasonal ESP data is available for this station yet.")
+        return
+
+    issued_at = str(live_90d_payload.get("issued_at") or live_payload.get("issued_at") or "")
+    nwp_days = int(live_90d_payload.get("nwp_days", 14))
+
+    c1, c2, c3, c_scale = st.columns([1.0, 1.3, 1.15, 1.0])
+    show_obs = c1.checkbox("Observed (30d)", value=True, key="live90_show_obs")
+    show_band = c2.checkbox("p10 to p90 spread", value=True, key="live90_show_band")
+    show_thresh = c3.checkbox("Monthly Q05 / Q25", value=True, key="live90_show_thresh")
+    y_scale_label = (
+        c_scale.segmented_control(
+            "Y scale",
+            ["Linear", "Log"],
+            default="Linear",
+            label_visibility="collapsed",
+            key="live90_hydrograph_yscale",
+        )
+        or "Linear"
+    )
+    use_log = y_scale_label == "Log"
+
+    def _safe(v: float) -> float:
+        return max(float(v), 1e-3) if use_log else float(v)
+
+    obs_lbl = "Observed (Hub'Eau)"
+    nwp_lbl = "Days 1 to 14 (NWP)"
+    esp_lbl = "Days 15 to 90 (ESP 11yr)"
+    nwp_band_lbl = "NWP p10 to p90"
+    esp_band_lbl = "ESP 11yr p10 to p90"
+    q05_lbl = "Monthly Q05 (Crise)"
+    q25_lbl = "Monthly Q25 (Vigilance)"
+
+    line_rows: list[dict[str, Any]] = []
+    band_rows: list[dict[str, Any]] = []
+    if show_obs:
+        hist = entry.get("history") or {}
+        h_dates = hist.get("dates") or live_payload.get("history_dates") or []
+        h_flows = hist.get("flow_m3s") or []
+        for d_str, val in zip(h_dates, h_flows):
+            if val is not None and np.isfinite(val):
+                line_rows.append({"date": str(d_str), "flow": _safe(float(val)), "series": obs_lbl})
+
+    for i, d_str in enumerate(fcst_dates):
+        if i >= len(p50s) or p50s[i] is None:
+            continue
+        is_nwp = i < nwp_days
+        lbl = nwp_lbl if is_nwp else esp_lbl
+        blbl = nwp_band_lbl if is_nwp else esp_band_lbl
+        line_rows.append({"date": str(d_str), "flow": _safe(float(p50s[i])), "series": lbl})
+        if show_band and i < len(p10s) and i < len(p90s) and p10s[i] is not None and p90s[i] is not None:
+            band_rows.append(
+                {
+                    "date": str(d_str),
+                    "p10": _safe(float(p10s[i])),
+                    "p90": _safe(float(p90s[i])),
+                    "series": blbl,
+                }
+            )
+    # Connect day 14 to day 15 seamlessly on the ESP line
+    if len(fcst_dates) > nwp_days and len(p50s) > nwp_days and p50s[nwp_days - 1] is not None:
+        line_rows.append(
+            {"date": str(fcst_dates[nwp_days - 1]), "flow": _safe(float(p50s[nwp_days - 1])), "series": esp_lbl}
+        )
+
+    monthly_q = (station_meta or {}).get("monthly_q") or {}
+    if show_thresh and monthly_q:
+        for d_str in fcst_dates:
+            m_key = str(int(str(d_str).split("-")[1]))
+            mv = monthly_q.get(m_key)
+            if mv and len(mv) >= 4:
+                line_rows.append({"date": str(d_str), "flow": _safe(float(mv[0])), "series": q05_lbl})
+                line_rows.append({"date": str(d_str), "flow": _safe(float(mv[3])), "series": q25_lbl})
+
+    color_domain = [obs_lbl, nwp_lbl, esp_lbl, q05_lbl, q25_lbl, nwp_band_lbl, esp_band_lbl]
+    color_range = ["#22D3EE", "#A855F7", "#F59E0B", "#EF4444", "#94A3B8", "#A855F7", "#F59E0B"]
+    dash_domain = [obs_lbl, nwp_lbl, esp_lbl, q05_lbl, q25_lbl]
+    dash_range = [[1, 0], [1, 0], [1, 0], [4, 3], [4, 3]]
+
+    flow_title = "River flow (m³/s, log)" if use_log else "River flow (m³/s)"
+    y_scale = alt.Scale(type="log", zero=False) if use_log else alt.Scale(zero=False)
+    color_enc = alt.Color(
+        "series:N",
+        scale=alt.Scale(domain=color_domain, range=color_range),
+        legend=alt.Legend(title=None, orient="top", columns=4, symbolOpacity=1, labelLimit=200),
+    )
+
+    layers: list[alt.Chart] = []
+    if band_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=band_rows))
+            .mark_area(opacity=0.22, clip=True)
+            .encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", tickCount=10)),
+                y=alt.Y("p10:Q", title=flow_title, scale=y_scale),
+                y2="p90:Q",
+                color=color_enc,
+            )
+        )
+    if line_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=line_rows))
+            .mark_line(strokeWidth=2.1, clip=True)
+            .encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", tickCount=10)),
+                y=alt.Y("flow:Q", title=flow_title, scale=y_scale),
+                color=color_enc,
+                strokeDash=alt.StrokeDash("series:N", scale=alt.Scale(domain=dash_domain, range=dash_range), legend=None),
+                tooltip=[
+                    alt.Tooltip("date:T", title="Date"),
+                    alt.Tooltip("series:N", title="Series"),
+                    alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+                ],
+            )
+        )
+    if issued_at:
+        layers.append(
+            alt.Chart(alt.Data(values=[{"d": issued_at}]))
+            .mark_rule(color="#94A3B8", strokeDash=[5, 4], strokeWidth=1.3)
+            .encode(x=alt.X("d:T"), tooltip=[alt.Tooltip("d:T", title="Issued")])
+        )
+    if len(fcst_dates) >= nwp_days:
+        layers.append(
+            alt.Chart(alt.Data(values=[{"d": str(fcst_dates[nwp_days - 1])}]))
+            .mark_rule(color="#F59E0B", strokeDash=[3, 3], strokeWidth=1.3)
+            .encode(x=alt.X("d:T"), tooltip=[alt.Tooltip("d:T", title="Day 14 (NWP | ESP)")])
+        )
+
+    chart = (layers[0] if len(layers) == 1 else alt.layer(*layers)).properties(width="container", height=330)
+    st.altair_chart(chart, width="stretch")
+    st.caption(
+        f"Issued on {issued_at}. Days 1 to {nwp_days} use OpenMeteo NWP weather; days {nwp_days + 1} to "
+        f"{len(fcst_dates)} roll Regional LSTM 200 autoregressively over 11 historical French climate "
+        "years (2011 to 2021). Note that raw 11 year spread is underdispersive beyond day 14."
+    )
+
+
 def _render_live_station_hydrograph(
     selected_id: str,
     live_payload: dict[str, Any],
     station_meta: dict[str, Any] | None = None,
+    live_90d_payload: dict[str, Any] | None = None,
 ) -> None:
-    """Render the last 30 days of Hub'Eau observations and the next 14 days of live forecasts."""
+    """Render the last 30 days of Hub'Eau observations and live 14 day or 90 day forecasts."""
     entry = (live_payload.get("stations") or {}).get(selected_id)
     if not entry:
         st.info("No live forecast data is available for this station yet.")
         return
 
+    has_90d = (
+        live_90d_payload is not None
+        and selected_id in (live_90d_payload.get("stations") or {})
+    )
+    if has_90d:
+        default_hz = (
+            "90 day seasonal ESP"
+            if int(st.session_state.get("live_map_lead", 1)) > 14
+            else "14 day NWP"
+        )
+        col_h, col_t = st.columns([2.2, 1.3])
+        with col_h:
+            st.subheader("Live hydrograph (Hub'Eau + OpenMeteo / ESP)", anchor=False)
+        with col_t:
+            hz_choice = (
+                st.segmented_control(
+                    "Horizon",
+                    ["14 day NWP", "90 day seasonal ESP"],
+                    default=default_hz,
+                    label_visibility="collapsed",
+                    key="live_hydro_horizon_toggle",
+                )
+                or default_hz
+            )
+        if hz_choice == "90 day seasonal ESP" and live_90d_payload is not None:
+            _render_live_station_hydrograph_90d(
+                selected_id, live_payload, live_90d_payload, station_meta=station_meta
+            )
+            return
+
     issued_at = str(live_payload.get("issued_at", ""))
     forecasts_map = entry.get("forecasts") or {}
     has_gr6j = any(k in forecasts_map for k in ("hybrid_gr6j_residual", "gr6j_cemaneige", "gr6j_assimilated"))
-    st.subheader("Live 14 day hydrograph (Hub'Eau + OpenMeteo)", anchor=False)
+    if not has_90d:
+        st.subheader("Live 14 day hydrograph (Hub'Eau + OpenMeteo)", anchor=False)
     if has_gr6j:
         st.caption(
             f"Issued on {issued_at}. Past 30 days from Hub'Eau Hydrometrie (daily QmnJ), "
@@ -2044,7 +2352,7 @@ def RenderBenchmark() -> None:
 
     stations_by_id = {row["station_id"]: row for row in stations}
 
-    st.title("France 14 day River Flow & Drought Forecast", anchor=False)
+    st.title("France 1 to 90 day River Flow & Drought Forecast", anchor=False)
     st.caption(
         "Daily probabilistic forecasts across 654 CAMELS-FR stations (Hub'Eau, OpenMeteo, "
         "and official VigiEau decrees), backed by a preregistered 30 basin benchmark against "
@@ -2250,6 +2558,10 @@ def RenderBenchmark() -> None:
         if pub_eval is not None:
             _render_zero_shot_pub_section(pub_eval)
 
+        seasonal_eval = load_seasonal_90d_eval()
+        if seasonal_eval is not None:
+            _render_seasonal_90d_section(seasonal_eval)
+
         st.subheader("Where each model wins and methodological caveats", anchor=False)
         st.dataframe(
             _where_each_model_wins(mode_df, overall, summary["by_regime"][mode]),
@@ -2352,6 +2664,7 @@ def RenderBenchmark() -> None:
         bench_station_ids = {s["station_id"] for s in stations}
         hydro_df = load_backtest_hydrographs()
         live_payload = load_live_forecasts()
+        live_90d_payload = load_live_forecasts_90d()
         vigieau_zones = load_vigieau_zones()
         show_vigieau_zones = False
 
@@ -2452,20 +2765,36 @@ def RenderBenchmark() -> None:
                             label_visibility="collapsed",
                         )
                         chosen_issue = str(live_payload.get("issued_at", ""))
+                        max_live_lead = (
+                            int(live_90d_payload.get("horizon_days", 90))
+                            if (chosen_map_model == "regional_lstm" and live_90d_payload is not None)
+                            else int(live_payload.get("horizon_days", 14))
+                        )
+                        if "live_map_lead" not in st.session_state:
+                            st.session_state["live_map_lead"] = 1
+                        if int(st.session_state["live_map_lead"]) > max_live_lead:
+                            st.session_state["live_map_lead"] = max_live_lead
                         chosen_lead_map = st.slider(
                             "Échéance de prévision (jours)",
                             min_value=1,
-                            max_value=int(live_payload.get("horizon_days", 14)),
-                            value=1,
+                            max_value=max_live_lead,
                             key="live_map_lead",
                         )
+                        if chosen_map_model == "regional_lstm" and live_90d_payload is not None:
+                            if chosen_lead_map <= 14:
+                                st.caption("Days 1 to 14: OpenMeteo NWP weather forecast.")
+                            else:
+                                st.caption("Days 15 to 90: Seasonal ESP (11 historical climate years, 2011 to 2021).")
                         if chosen_map_model != "regional_lstm" and len(all_stations) > len(stations):
                             st.caption(
                                 "GR6J models are calibrated on the 30 benchmark stations. "
                                 f"Select Regional LSTM to view all {len(all_stations)} CAMELS-FR stations live."
                             )
                         drought_snapshot, target_date_txt = _build_live_drought_snapshot(
-                            live_payload, chosen_lead_map, chosen_map_model
+                            live_payload,
+                            chosen_lead_map,
+                            chosen_map_model,
+                            live_90d_payload=live_90d_payload,
                         )
                     elif hydro_df is not None:
                         issue_dates_all = sorted(hydro_df["issued_at"].unique().tolist())
@@ -2539,13 +2868,16 @@ def RenderBenchmark() -> None:
                     "Observed (actual)" if chosen_map_model == OBSERVED_KEY else MODEL_LABELS[chosen_map_model]
                 )
                 banner_prefix = "Prévision en direct" if use_live_source else "Prévision"
+                hz_tag = ""
+                if use_live_source and chosen_map_model == "regional_lstm" and live_90d_payload is not None:
+                    hz_tag = " · NWP" if chosen_lead_map <= 14 else " · ESP 11yr"
                 count_badge = f"{len(map_stations)} stations"
                 st.markdown(
                     "<div style='background:#0f172a;color:#f8fafc;padding:8px 14px;border-radius:8px;"
                     "margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;"
                     "flex-wrap:wrap;gap:8px;font-size:14px;'>"
                     f"<span><b>{banner_prefix} · Instant prévu : {target_date_txt}</b> "
-                    f"(émis le {chosen_issue}, +{chosen_lead_map} j)</span>"
+                    f"(émis le {chosen_issue}, +{chosen_lead_map} j{hz_tag})</span>"
                     f"<span style='display:flex;gap:6px;align-items:center;'>"
                     f"<span style='background:#0369a1;padding:2px 9px;border-radius:999px;font-size:12px;'>"
                     f"{count_badge}</span>"
@@ -2632,7 +2964,7 @@ def RenderBenchmark() -> None:
                     "Each mini pie chart shows the probability split across the 5 alert levels "
                     "derived from the model's p10 to p90 forecast interval (solid circle for "
                     f"deterministic GR6J or Observed). {ref_note} Not official decrees."
-                    f"{vig_note} Click any station marker to jump straight to its 14 day hydrograph below."
+                    f"{vig_note} Click any station marker to jump straight to its hydrograph below."
                 )
             else:
                 if color_mode == "gain":
@@ -2691,7 +3023,12 @@ def RenderBenchmark() -> None:
         a5.metric("BFI", f"{meta['bfi']:.2f}", border=True)
 
         if use_live_source and live_payload is not None:
-            _render_live_station_hydrograph(selected_id, live_payload, station_meta=meta)
+            _render_live_station_hydrograph(
+                selected_id,
+                live_payload,
+                station_meta=meta,
+                live_90d_payload=live_90d_payload,
+            )
         elif hydro_df is not None:
             _render_station_hydrograph(selected_id, hydro_df, station_meta=meta)
 

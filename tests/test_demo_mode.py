@@ -485,3 +485,35 @@ def test_eu_live_station_hydrographs_render_without_error():
             at.session_state["live_hydro_horizon_toggle"] = hz
             at.run()
             assert not at.exception, (sid, hz, [e.value for e in at.exception])
+
+
+def test_extra_backtest_120_stations_render():
+    """Verify Historical backtest exposes all 120 stations and renders FR PUB, UK, and DE curves."""
+    import gzip
+
+    repo_root = Path(__file__).resolve().parents[1]
+    extra_path = repo_root / "benchmark" / "multi_basin" / "results" / "backtest_extra_hydrographs.json.gz"
+    assert extra_path.is_file()
+    extra = json.loads(gzip.decompress(extra_path.read_bytes()).decode("utf-8"))
+    assert int(extra.get("total_stations") or 0) == 120
+    assert extra_path.stat().st_size < 1_000_000
+
+    meta_list = extra.get("stations_meta") or []
+    sample_ids = [
+        next(m["station_id"] for m in meta_list if m.get("country") == "FR"),
+        next(m["station_id"] for m in meta_list if m.get("country") == "UK"),
+        next(m["station_id"] for m in meta_list if m.get("country") == "DE"),
+    ]
+    for sid in sample_ids:
+
+        def _app():
+            from views.benchmark import RenderBenchmark
+
+            RenderBenchmark()
+
+        at = AppTest.from_function(_app, default_timeout=25)
+        at.session_state["benchmark_map_source"] = "Historical backtest (2022 to 2025)"
+        at.session_state["drought_map_model"] = "regional_lstm_200"
+        at.session_state["benchmark_station_select"] = sid
+        at.run()
+        assert not at.exception, (sid, [e.value for e in at.exception])

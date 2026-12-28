@@ -850,6 +850,243 @@ def load_all_stations() -> list[dict[str, Any]]:
 
 
 @st.cache_data(show_spinner=False)
+def _load_backtest_extra_cached(mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size
+    path = BENCHMARK_DIR / "results" / "backtest_extra_hydrographs.json.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def load_backtest_extra_hydrographs() -> dict[str, Any] | None:
+    path = BENCHMARK_DIR / "results" / "backtest_extra_hydrographs.json.gz"
+    if not path.is_file():
+        return None
+    st_info = path.stat()
+    try:
+        return _load_backtest_extra_cached(st_info.st_mtime_ns, st_info.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+def _build_extra_backtest_snapshot(
+    extra_payload: dict[str, Any],
+    chosen_issue: str,
+    lead_day: int,
+) -> tuple[dict[str, dict[str, Any]], str]:
+    traces = extra_payload.get("traces") or {}
+    fr_issues = list(extra_payload.get("fr_issue_dates") or [])
+    de_issues = list(extra_payload.get("de_issue_dates") or [])
+    iss_idx = fr_issues.index(chosen_issue) if chosen_issue in fr_issues else -1
+    snap: dict[str, dict[str, Any]] = {}
+    target_txt = ""
+    for sid, tr in traces.items():
+        iss_arr = tr.get("issued_at") or []
+        td_arr = tr.get("target_date") or []
+        obs_arr = tr.get("observed") or []
+        p10_arr = tr.get("p10") or []
+        p50_arr = tr.get("p50") or []
+        p90_arr = tr.get("p90") or []
+        if not iss_arr:
+            continue
+        target_iss = chosen_issue
+        if target_iss not in iss_arr:
+            if de_issues and 0 <= iss_idx < len(de_issues) and de_issues[iss_idx] in iss_arr:
+                target_iss = de_issues[iss_idx]
+            else:
+                target_iss = iss_arr[-1]
+        matches = [i for i, d in enumerate(iss_arr) if d == target_iss]
+        if not matches:
+            continue
+        pick_i = matches[min(max(lead_day - 1, 0), len(matches) - 1)]
+        if not target_txt and target_iss == chosen_issue:
+            target_txt = str(td_arr[pick_i])
+        snap[sid] = {
+            "p10": p10_arr[pick_i],
+            "p50": p50_arr[pick_i],
+            "p90": p90_arr[pick_i],
+            "observed": obs_arr[pick_i],
+            "target_date": str(td_arr[pick_i]),
+            "issued_at": target_iss,
+            "is_live": False,
+        }
+    return snap, target_txt
+
+
+def _render_extra_backtest_hydrograph(
+    selected_id: str,
+    extra_payload: dict[str, Any],
+    station_meta: dict[str, Any],
+) -> None:
+    tr = (extra_payload.get("traces") or {}).get(selected_id)
+    if not tr:
+        st.info("No backtest trace available for this station.")
+        return
+    model_lbl = "Regional LSTM EU" if tr.get("model") == "regional_lstm_eu" else "Regional LSTM 200"
+    cohort_lbl = str(station_meta.get("cohort") or station_meta.get("regime") or "Zero shot backtest")
+    period_lbl = str(tr.get("period") or "")
+    st.subheader(f"Zero shot backtest hydrograph ({cohort_lbl})", anchor=False)
+    st.caption(
+        f"{model_lbl} · 14 day forecasts ({period_lbl}, {tr.get('weather_mode', 'observed')} weather). "
+        "Each 14 day run breaks cleanly at the vertical dashed re issue marker while Observed stays continuous."
+    )
+    bm = station_meta.get("backtest_metrics") or {}
+    if bm:
+        mc = st.columns(5)
+        for col, (lbl, key, fmt) in zip(
+            mc,
+            (
+                ("KGE", "kge", "{:.3f}"),
+                ("KGE(sqrt)", "kge_sqrt", "{:.3f}"),
+                ("log NSE", "log_nse", "{:.3f}"),
+                ("Low KGE", "low_kge", "{:.3f}"),
+                ("Cov 80%", "coverage_80", "{:.1%}"),
+            ),
+        ):
+            val = bm.get(key)
+            col.metric(lbl, fmt.format(float(val)) if val is not None else "n/a", border=True)
+
+    c1, c2, c3 = st.columns([1.2, 1.0, 0.8])
+    show_obs = c1.checkbox("Observed", value=True, key="extra_bt_show_obs")
+    show_band = c2.checkbox("p10 to p90 band", value=True, key="extra_bt_show_band")
+    y_scale_label = c3.segmented_control("Y scale", ["Linear", "Log"], default="Linear", key="extra_bt_yscale") or "Linear"
+    use_log = y_scale_label == "Log"
+    def _sf(v: float) -> float:
+        return max(float(v), 1e-3) if use_log else float(v)
+
+    iss_arr = tr.get("issued_at") or []
+    td_arr = tr.get("target_date") or []
+    obs_arr = tr.get("observed") or []
+    p10_arr = tr.get("p10") or []
+    p50_arr = tr.get("p50") or []
+    p90_arr = tr.get("p90") or []
+
+    obs_rows: list[dict[str, Any]] = []
+    fcst_rows: list[dict[str, Any]] = []
+    band_rows: list[dict[str, Any]] = []
+    band_edges: list[dict[str, Any]] = []
+    seen_issues: set[str] = set()
+    for iss, td, o, p10, p50, p90 in zip(iss_arr, td_arr, obs_arr, p10_arr, p50_arr, p90_arr):
+        seen_issues.add(str(iss))
+        lead_num = int((pd.Timestamp(td) - pd.Timestamp(iss)).days)
+        lead_lbl = f"+{lead_num}d"
+        if show_obs and o is not None:
+            obs_rows.append(
+                {
+                    "target_date": td,
+                    "issued_at": iss,
+                    "lead_day": lead_lbl,
+                    "flow": _sf(o),
+                    "series": "Observed",
+                    "segment_key": "Observed",
+                }
+            )
+        if p50 is not None:
+            fcst_rows.append(
+                {
+                    "target_date": td,
+                    "issued_at": iss,
+                    "lead_day": lead_lbl,
+                    "flow": _sf(p50),
+                    "series": model_lbl,
+                    "segment_key": f"{model_lbl}|{iss}",
+                }
+            )
+        if show_band and p10 is not None and p90 is not None:
+            v10, v90 = _sf(p10), _sf(p90)
+            band_rows.append({"target_date": td, "p10": v10, "p90": v90, "segment_key": f"band|{iss}"})
+            band_edges.append({"target_date": td, "flow": v10, "segment_key": f"band|{iss}|p10"})
+            band_edges.append({"target_date": td, "flow": v90, "segment_key": f"band|{iss}|p90"})
+
+    brush = alt.selection_interval(encodings=["x"], name="extra_bt_zoom")
+    detail_x = alt.X("target_date:T", title=None, scale=alt.Scale(domain=brush), axis=alt.Axis(tickCount=7))
+    overview_x = alt.X(
+        "target_date:T",
+        title="Drag to zoom period (double click to reset)",
+        scale=alt.Scale(type="utc"),
+        axis=alt.Axis(format="%b %Y", tickCount=6),
+    )
+    flow_title = "River flow (m³/s, log)" if use_log else "River flow (m³/s)"
+    y_sc = alt.Scale(type="log", zero=False) if use_log else alt.Scale(zero=False)
+    col_enc = alt.Color(
+        "series:N",
+        scale=alt.Scale(domain=["Observed", model_lbl], range=["#22D3EE", "#10B981"]),
+        legend=alt.Legend(title=None, orient="top", columns=3, symbolOpacity=1),
+    )
+    tt = [
+        alt.Tooltip("target_date:T", title="Date"),
+        alt.Tooltip("series:N", title="Series"),
+        alt.Tooltip("flow:Q", title="Flow (m³/s)", format=".2f"),
+        alt.Tooltip("issued_at:N", title="Issued"),
+        alt.Tooltip("lead_day:N", title="Lead"),
+    ]
+    layers: list[alt.Chart] = []
+    if band_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=band_rows))
+            .transform_filter(brush)
+            .mark_area(opacity=0.26, color="#10B981", clip=True)
+            .encode(x=detail_x, y=alt.Y("p10:Q", title=flow_title, scale=y_sc), y2="p90:Q", detail="segment_key:N")
+        )
+        layers.append(
+            alt.Chart(alt.Data(values=band_edges))
+            .transform_filter(brush)
+            .mark_line(strokeWidth=0.9, opacity=0.7, strokeDash=[3, 2], color="#10B981", clip=True)
+            .encode(x=detail_x, y=alt.Y("flow:Q", title=flow_title, scale=y_sc), detail="segment_key:N")
+        )
+    if fcst_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=fcst_rows))
+            .transform_filter(brush)
+            .mark_line(strokeWidth=2.0, clip=True)
+            .encode(x=detail_x, y=alt.Y("flow:Q", title=flow_title, scale=y_sc), color=col_enc, detail="segment_key:N", tooltip=tt)
+        )
+    if obs_rows:
+        layers.append(
+            alt.Chart(alt.Data(values=obs_rows))
+            .transform_filter(brush)
+            .mark_line(strokeWidth=2.8, clip=True)
+            .encode(x=detail_x, y=alt.Y("flow:Q", title=flow_title, scale=y_sc), color=col_enc, tooltip=tt)
+        )
+    q20_v = station_meta.get("q20_train")
+    if q20_v is not None:
+        layers.append(
+            alt.Chart(alt.Data(values=[{"q20": _sf(float(q20_v))}]))
+            .mark_rule(color="#EF4444", strokeDash=[4, 4], strokeWidth=1.5)
+            .encode(y=alt.Y("q20:Q", title=flow_title, scale=y_sc), tooltip=[alt.Tooltip("q20:Q", title="Q20 (m³/s)", format=".2f")])
+        )
+    if seen_issues:
+        rules = [{"target_date": d, "issued_at": d} for d in sorted(seen_issues)]
+        layers.append(
+            alt.Chart(alt.Data(values=rules))
+            .transform_filter(brush)
+            .mark_rule(color="#94A3B8", strokeDash=[3, 3], strokeWidth=0.9, opacity=0.42, clip=True)
+            .encode(x=detail_x, tooltip=[alt.Tooltip("issued_at:N", title="Forecast issued")])
+        )
+    if not layers:
+        st.info("Tick at least one curve above to display the hydrograph.")
+        return
+    detail_chart = alt.layer(*layers).properties(width="container", height=320)
+    ov_rows = obs_rows + fcst_rows
+    if ov_rows:
+        ov_chart = (
+            alt.Chart(alt.Data(values=ov_rows))
+            .mark_line(strokeWidth=1.3, opacity=0.85)
+            .encode(
+                x=overview_x,
+                y=alt.Y("flow:Q", title=None, scale=y_sc, axis=alt.Axis(labels=False, ticks=False, grid=False)),
+                color=alt.Color("series:N", scale=alt.Scale(domain=["Observed", model_lbl], range=["#22D3EE", "#10B981"]), legend=None),
+                detail="segment_key:N",
+            )
+            .add_params(brush)
+            .properties(width="container", height=62)
+        )
+        full = alt.vconcat(detail_chart, ov_chart, spacing=8).resolve_scale(color="independent")
+        st.altair_chart(full, width="stretch")
+    else:
+        st.altair_chart(detail_chart, width="stretch")
+
+
+@st.cache_data(show_spinner=False)
 def _load_eu_stations_cached(mtime_ns: int, size: int) -> list[dict[str, Any]]:
     del mtime_ns, size
     path = BENCHMARK_DIR / "stations_eu.json"
@@ -3612,6 +3849,9 @@ def RenderBenchmark() -> None:
             live_90d_payload = {**live_90d_payload_fr, "stations": merged_90}
         eu_station_ids = {s["station_id"] for s in eu_stations} if (live_eu_payload is not None) else set()
         bt_90d_payload = load_backtest_seasonal_90d()
+        extra_bt_payload = load_backtest_extra_hydrographs()
+        extra_bt_stations = list((extra_bt_payload or {}).get("stations_meta") or [])
+        extra_bt_ids = {s["station_id"] for s in extra_bt_stations}
         hydro_diag = load_hydro_diagnostics()
         vigieau_zones = load_vigieau_zones()
         show_vigieau_zones = False
@@ -3685,6 +3925,8 @@ def RenderBenchmark() -> None:
         ]
         if bt_90d_payload is not None:
             hist_model_opts.insert(0, SEASONAL_90D_BT_KEY)
+        if extra_bt_payload is not None:
+            hist_model_opts.insert(0, "regional_lstm_200")
         col_ctrl, col_map = st.columns([1.0, 2.7], gap="medium")
 
         drought_snapshot: dict[str, dict[str, Any]] | None = None
@@ -3803,14 +4045,24 @@ def RenderBenchmark() -> None:
                     elif hydro_df is not None:
                         st.markdown("**Modèle**")
                         if st.session_state.get("drought_map_model") not in hist_model_opts:
-                            st.session_state["drought_map_model"] = "ensemble_3fam_global"
+                            st.session_state["drought_map_model"] = (
+                                "regional_lstm_200" if extra_bt_payload is not None else "ensemble_3fam_global"
+                            )
                         chosen_map_model = st.selectbox(
                             "Map model",
                             options=hist_model_opts,
                             format_func=lambda k: (
                                 "Observed (actual)"
                                 if k == OBSERVED_KEY
-                                else (SEASONAL_90D_BT_LABEL if k == SEASONAL_90D_BT_KEY else MODEL_LABELS[k])
+                                else (
+                                    SEASONAL_90D_BT_LABEL
+                                    if k == SEASONAL_90D_BT_KEY
+                                    else (
+                                        "Regional LSTM 200 / EU (120 basins)"
+                                        if k == "regional_lstm_200"
+                                        else MODEL_LABELS[k]
+                                    )
+                                )
                             ),
                             key="drought_map_model",
                             label_visibility="collapsed",
@@ -3862,9 +4114,18 @@ def RenderBenchmark() -> None:
                                 value=7,
                                 key="drought_map_lead",
                             )
-                            drought_snapshot, target_date_txt = _build_drought_snapshot(
-                                hydro_df, chosen_issue, chosen_lead_map, chosen_map_model
-                            )
+                            if chosen_map_model == "regional_lstm_200" and extra_bt_payload is not None:
+                                drought_snapshot, target_date_txt = _build_extra_backtest_snapshot(
+                                    extra_bt_payload, chosen_issue, chosen_lead_map
+                                )
+                                st.caption(
+                                    "Showing all 120 backtested stations: 30 FR core (NWP) + 40 unseen FR PUB "
+                                    "+ 25 unseen UK NRFA (2024 to 2025) + 25 unseen DE CAMELS-DE (2018 to 2020)."
+                                )
+                            else:
+                                drought_snapshot, target_date_txt = _build_drought_snapshot(
+                                    hydro_df, chosen_issue, chosen_lead_map, chosen_map_model
+                                )
 
                 if color_mode == "drought" and (use_live_source or hydro_df is not None):
                     st.divider()
@@ -3890,6 +4151,8 @@ def RenderBenchmark() -> None:
 
         if use_live_source and color_mode == "drought" and chosen_map_model == "regional_lstm":
             map_stations = list(all_stations) + [s for s in eu_stations if s["station_id"] in eu_station_ids]
+        elif (not use_live_source) and color_mode == "drought" and chosen_map_model == "regional_lstm_200" and extra_bt_payload is not None:
+            map_stations = list(stations) + extra_bt_stations
         else:
             map_stations = stations
         map_stations_by_id = {s["station_id"]: s for s in map_stations}
@@ -3920,7 +4183,11 @@ def RenderBenchmark() -> None:
                 count_badge = (
                     f"{len(all_stations)} FR + {len(map_stations) - len(all_stations)} UK/DE"
                     if (use_live_source and len(map_stations) > len(all_stations))
-                    else f"{len(map_stations)} stations"
+                    else (
+                        f"70 FR + {len(map_stations) - 70} UK/DE"
+                        if ((not use_live_source) and len(map_stations) > 70)
+                        else f"{len(map_stations)} stations"
+                    )
                 )
                 st.markdown(
                     "<div style='background:#0f172a;color:#f8fafc;padding:8px 14px;border-radius:8px;"
@@ -4116,6 +4383,8 @@ def RenderBenchmark() -> None:
                 station_meta=meta,
                 live_90d_payload=live_90d_payload,
             )
+        elif (not use_live_source) and selected_id in extra_bt_ids and extra_bt_payload is not None:
+            _render_extra_backtest_hydrograph(selected_id, extra_bt_payload, meta)
         elif not use_live_source and bt_90d_payload is not None and selected_id in bench_station_ids:
             default_bt_hz = "90 day ESP" if chosen_map_model == SEASONAL_90D_BT_KEY else "14 day NWP"
             col_bh, col_bt = st.columns([2.0, 1.5])
@@ -4169,11 +4438,17 @@ def RenderBenchmark() -> None:
             )
 
         if selected_id not in bench_station_ids:
-            st.info(
-                "This station is forecasted live via spatial zero shot Regional LSTM "
-                "using CAMELS-FR catchment attributes and live Hub'Eau flow. "
-                "It was not part of the 30 basin 2022 to 2025 offline benchmark."
-            )
+            if (not use_live_source) and selected_id in extra_bt_ids:
+                st.caption(
+                    f"Out of sample backtest cohort: **{meta.get('cohort', 'Zero shot')}**. "
+                    "Only the 30 core French stations include all 9 model families and FDC comparisons."
+                )
+            else:
+                st.info(
+                    "This station is forecasted live via spatial zero shot Regional LSTM "
+                    "using CAMELS-FR catchment attributes and live Hub'Eau flow. "
+                    "It was not part of the 30 basin 2022 to 2025 offline benchmark."
+                )
         else:
             st.subheader("Station metrics and KGE comparison", anchor=False)
             station_selected = _render_model_tickboxes("station_show")

@@ -924,31 +924,52 @@ def _render_cross_country_section(cc_eval: dict[str, Any]) -> None:
         return
     st.subheader("Cross country zero shot transfer (Germany and UK)", anchor=False)
     st.caption(
-        "Same France trained Regional LSTM 200 checkpoint applied directly with zero retraining "
-        "and zero per station calibration (observed weather, 14 day non overlapping windows)."
+        "Evaluated on 25 unseen German (CAMELS-DE, 2017 to 2020) and 25 unseen UK (NRFA gdf + cdr, "
+        "2022 to 2025) basins: France only Regional LSTM 200 vs Pan European Regional LSTM EU "
+        "(200 FR + 60 DE <= 2016 + 60 UK <= 2021). Official CAMELS-DE HBV/LSTM baselines are open loop."
     )
-    rows = []
-    for label, block in (("Germany (CAMELS-DE)", de), ("United Kingdom (NRFA + NASA POWER)", uk)):
-        if not block:
-            continue
-        ov = block.get("overall_median") or {}
-        q05 = (block.get("drought_metrics") or {}).get("crise_q05") or {}
-        rows.append(
-            {
-                "Cohort": label,
-                "Stations": int(block.get("n_stations") or 0),
-                "Period": str(block.get("test_window") or ""),
-                "KGE": f"{ov['kge']:.3f}" if ov.get("kge") is not None else "n/a",
-                "KGE(sqrt)": f"{ov['kge_sqrt']:.3f}" if ov.get("kge_sqrt") is not None else "n/a",
-                "NSE": f"{ov['nse']:.3f}" if ov.get("nse") is not None else "n/a",
-                "log NSE": f"{ov['log_nse']:.3f}" if ov.get("log_nse") is not None else "n/a",
-                "Low KGE": f"{ov['low_kge']:.3f}" if ov.get("low_kge") is not None else "n/a",
-                "Cov 80%": f"{ov['coverage_80'] * 100:.1f}%" if ov.get("coverage_80") is not None else "n/a",
-                "Bias": f"{ov['bias_ratio']:.3f}" if ov.get("bias_ratio") is not None else "n/a",
-                "BSS +1d": f"{q05['+1d']['bss']:+.3f}" if (q05.get("+1d") or {}).get("bss") is not None else "n/a",
-                "BSS +14d": f"{q05['+14d']['bss']:+.3f}" if (q05.get("+14d") or {}).get("bss") is not None else "n/a",
-            }
-        )
+
+    def _fmt_row(
+        cohort: str,
+        model_lbl: str,
+        n_st: int,
+        ov: dict[str, Any],
+        q05: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        q05 = q05 or {}
+        return {
+            "Cohort": cohort,
+            "Model": model_lbl,
+            "Basins": n_st,
+            "KGE": f"{ov['kge']:.3f}" if ov.get("kge") is not None else "n/a",
+            "KGE(sqrt)": f"{ov['kge_sqrt']:.3f}" if ov.get("kge_sqrt") is not None else "n/a",
+            "NSE": f"{ov['nse']:.3f}" if ov.get("nse") is not None else "n/a",
+            "log NSE": f"{ov['log_nse']:.3f}" if ov.get("log_nse") is not None else "n/a",
+            "Low KGE": f"{ov['low_kge']:.3f}" if ov.get("low_kge") is not None else "n/a",
+            "Cov 80%": f"{ov['coverage_80'] * 100:.1f}%" if ov.get("coverage_80") is not None else "n/a",
+            "Bias": f"{ov['bias_ratio']:.3f}" if ov.get("bias_ratio") is not None else "n/a",
+            "BSS +1d": f"{q05['+1d']['bss']:+.3f}" if (q05.get("+1d") or {}).get("bss") is not None else "n/a",
+            "BSS +14d": f"{q05['+14d']['bss']:+.3f}" if (q05.get("+14d") or {}).get("bss") is not None else "n/a",
+        }
+
+    rows: list[dict[str, Any]] = []
+    if de:
+        n_de = int(de.get("n_stations") or 0)
+        off = de.get("official_camels_de_baselines") or {}
+        if off.get("camels_de_hbv"):
+            rows.append(_fmt_row("DE (CAMELS-DE)", "Official HBV (open loop)", n_de, off["camels_de_hbv"], None))
+        if off.get("camels_de_lstm"):
+            rows.append(_fmt_row("DE (CAMELS-DE)", "Official LSTM (open loop)", n_de, off["camels_de_lstm"], None))
+        fr_de = de.get("france_only_baseline") or {}
+        if fr_de.get("overall_median"):
+            rows.append(_fmt_row("DE (CAMELS-DE)", "Regional LSTM 200 (FR only)", n_de, fr_de["overall_median"], fr_de.get("crise_q05")))
+        rows.append(_fmt_row("DE (CAMELS-DE)", "Regional LSTM EU (320 EU)", n_de, de.get("overall_median") or {}, (de.get("drought_metrics") or {}).get("crise_q05")))
+    if uk:
+        n_uk = int(uk.get("n_stations") or 0)
+        fr_uk = uk.get("france_only_baseline") or {}
+        if fr_uk.get("overall_median"):
+            rows.append(_fmt_row("UK (NRFA cdr)", "Regional LSTM 200 (FR only)", n_uk, fr_uk["overall_median"], fr_uk.get("crise_q05")))
+        rows.append(_fmt_row("UK (NRFA cdr)", "Regional LSTM EU (320 EU)", n_uk, uk.get("overall_median") or {}, (uk.get("drought_metrics") or {}).get("crise_q05")))
     if rows:
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 

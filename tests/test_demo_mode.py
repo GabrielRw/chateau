@@ -427,3 +427,7 @@ def test_cross_country_eval_results_valid():
         for lead in ("+1d", "+7d", "+14d"):
             bss = (q05.get(lead) or {}).get("bss")
             assert bss is not None and -5.0 <= float(bss) <= 1.0, (key, lead, bss)
+        fr_base = (block.get("france_only_baseline") or {}).get("overall_median") or {}
+        assert fr_base.get("kge") is not None, (key, "missing france_only_baseline")
+    off = (cc["de"].get("official_camels_de_baselines") or {})
+    assert "camels_de_lstm" in off and "camels_de_hbv" in off

@@ -394,8 +394,128 @@ def _fetch_nasa_power_point(
     raise RuntimeError(f"NASA POWER failed after 4 retries for ({lat}, {lon})")
 
 
+def _fetch_official_camels_de_baselines(
+    de_sids: list[str],
+    metas: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute exact 2017 to 2020 metrics for official CAMELS-DE LSTM and HBV simulations."""
+    rf = _RemoteZipFile(CAMELS_DE_URL, session=requests.Session())
+    out: dict[str, Any] = {}
+    with zipfile.ZipFile(rf) as zf:
+        names = set(zf.namelist())
+        rows_by_model: dict[str, list[dict[str, float]]] = {"camels_de_lstm": [], "camels_de_hbv": []}
+        for sid in de_sids:
+            entry = f"timeseries_simulated/CAMELS_DE_discharge_sim_{sid}.csv"
+            if entry not in names:
+                continue
+            df = pd.read_csv(io.BytesIO(zf.read(entry)), parse_dates=["date"]).set_index("date")
+            df = df.loc["2017-01-01":"2020-12-31"]
+            obs = pd.to_numeric(df["discharge_vol_obs"], errors="coerce").to_numpy(dtype=np.float64)
+            q20 = float(metas[sid]["q20_train"])
+            for key, col in (
+                ("camels_de_lstm", "discharge_vol_sim_lstm"),
+                ("camels_de_hbv", "discharge_vol_sim_hbv"),
+            ):
+                sim = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=np.float64)
+                m = np.isfinite(obs) & np.isfinite(sim)
+                if m.sum() < 30:
+                    continue
+                lo = m & (obs <= q20)
+                rows_by_model[key].append(
+                    {
+                        "kge": float(metrics.kge(obs[m], sim[m])),
+                        "kge_sqrt": _kge_sqrt(obs[m], sim[m]),
+                        "nse": float(metrics.nse(obs[m], sim[m])),
+                        "log_nse": float(metrics.log_nse(obs[m], sim[m])),
+                        "low_kge": float(metrics.kge(obs[lo], sim[lo])) if lo.sum() >= 10 else float("nan"),
+                        "bias_ratio": float(np.sum(sim[m]) / max(np.sum(obs[m]), 1e-6)),
+                    }
+                )
+        for key, rows in rows_by_model.items():
+            out[key] = {
+                mk: round(float(np.median([r[mk] for r in rows if math.isfinite(r[mk])])), 4)
+                for mk in ("kge", "kge_sqrt", "nse", "log_nse", "low_kge", "bias_ratio")
+            }
+            out[key]["n_stations"] = len(rows)
+            out[key]["mode"] = "open_loop_simulation"
+    return out
+
+
+def _fetch_nrfa_series(station_id: str, data_type: str, full_idx: pd.DatetimeIndex) -> pd.Series | None:
+    for attempt in range(3):
+        try:
+            rf = requests.get(
+                NRFA_TS_URL,
+                params={"format": "nrfa-csv", "data-type": data_type, "station": station_id},
+                timeout=25,
+            )
+            if rf.status_code == 429 or rf.status_code >= 500:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            if rf.status_code != 200:
+                return None
+            data_lines = [ln for ln in rf.text.splitlines() if ln and ln[0].isdigit()]
+            if not data_lines:
+                return None
+            rows_pair = [ln.split(",")[:2] for ln in data_lines if "," in ln]
+            parsed = pd.DataFrame(rows_pair, columns=["date", "val"])
+            parsed["date"] = pd.to_datetime(parsed["date"], errors="coerce")
+            parsed = parsed.dropna(subset=["date"]).set_index("date").sort_index()
+            return pd.to_numeric(parsed["val"], errors="coerce").reindex(full_idx)
+        except requests.RequestException:
+            if attempt == 2:
+                return None
+            time.sleep(1.5 * (attempt + 1))
+    return None
+
+
+def _parse_uk_station_row(d: dict[str, Any]) -> dict[str, Any] | None:
+    gs = str(d.get("gdf-start-date") or "9999")
+    ge = str(d.get("gdf-end-date") or "0000")
+    ll = d.get("lat-long") or {}
+    lat = ll.get("latitude")
+    lon = ll.get("longitude")
+    area = d.get("catchment-area")
+    e50 = d.get("50-percentile-altitude")
+    emin = d.get("minimum-altitude")
+    emax = d.get("maximum-altitude")
+    if gs > "2012-01-01" or ge < "2025-09-30":
+        return None
+    if None in (lat, lon, area, e50, emin, emax):
+        return None
+    if not (20.0 <= float(area) <= 15000.0):
+        return None
+    e10 = _safe_num(d.get("10-percentile-altitude"), 0.5 * (float(emin) + float(e50)))
+    e90 = _safe_num(d.get("90-percentile-altitude"), 0.5 * (float(e50) + float(emax)))
+    wood_dec = _safe_num(d.get("lcm2015-deciduous-woodland"), float("nan"))
+    wood_ev = _safe_num(d.get("lcm2015-evergreen-woodland"), float("nan"))
+    if math.isfinite(wood_dec) or math.isfinite(wood_ev):
+        forest_frac = (wood_dec if math.isfinite(wood_dec) else 0.0) + (wood_ev if math.isfinite(wood_ev) else 0.0)
+    else:
+        forest_frac = _safe_num(d.get("lcm2007-woodland"), 0.12)
+    urban_frac = _safe_num(d.get("lcm2015-built-up-areas"), _safe_num(d.get("urbext-2000"), 0.02))
+    karst_frac = _safe_num(d.get("high-perm-bedrock"), 0.0)
+    return {
+        "station_id": str(d["id"]),
+        "name": str(d.get("name") or d["id"]),
+        "river": str(d.get("river") or ""),
+        "lat": float(lat),
+        "lon": float(lon),
+        "area_km2": float(area),
+        "elev_min": float(emin),
+        "elev_10": float(e10),
+        "elev_50": float(e50),
+        "elev_90": float(e90),
+        "elev_max": float(emax),
+        "dpsbar": _safe_num(d.get("dpsbar"), 50.0),
+        "forest_frac": float(np.clip(forest_frac, 0.0, 1.0)),
+        "urban_frac": float(np.clip(urban_frac, 0.0, 1.0)),
+        "karst_frac": float(np.clip(karst_frac, 0.0, 1.0)),
+    }
+
+
 def _load_uk(target: int = TARGET_PER_COUNTRY) -> tuple[dict[str, pd.DataFrame], dict[str, dict[str, Any]]]:
-    uk_cache = CACHE_DIR / "uk"
+    uk_cache = CACHE_DIR / "uk_cdr"
     uk_cache.mkdir(parents=True, exist_ok=True)
     meta_cache = uk_cache / "selected_meta.json"
 
@@ -409,7 +529,7 @@ def _load_uk(target: int = TARGET_PER_COUNTRY) -> tuple[dict[str, pd.DataFrame],
                 frames[m["station_id"]] = pd.read_csv(p, index_col=0, parse_dates=True)
                 metas[m["station_id"]] = m
         if len(frames) >= target:
-            print(f"[UK] Loaded {len(frames)} cached stations from {uk_cache}", flush=True)
+            print(f"[UK] Loaded {len(frames)} cached CDR stations from {uk_cache}", flush=True)
             return frames, metas
 
     print("[UK] Fetching NRFA station catalog...", flush=True)
@@ -419,40 +539,7 @@ def _load_uk(target: int = TARGET_PER_COUNTRY) -> tuple[dict[str, pd.DataFrame],
         timeout=30,
     )
     r.raise_for_status()
-    raw_stations = r.json().get("data") or []
-    rows = []
-    for d in raw_stations:
-        gs = str(d.get("gdf-start-date") or "9999")
-        ge = str(d.get("gdf-end-date") or "0000")
-        ll = d.get("lat-long") or {}
-        lat = ll.get("latitude")
-        lon = ll.get("longitude")
-        area = d.get("catchment-area")
-        e50 = d.get("50-percentile-altitude")
-        emin = d.get("minimum-altitude")
-        emax = d.get("maximum-altitude")
-        if gs > "2012-01-01" or ge < "2025-09-30":
-            continue
-        if None in (lat, lon, area, e50, emin, emax):
-            continue
-        if not (20.0 <= float(area) <= 15000.0):
-            continue
-        rows.append(
-            {
-                "station_id": str(d["id"]),
-                "name": str(d.get("name") or d["id"]),
-                "river": str(d.get("river") or ""),
-                "lat": float(lat),
-                "lon": float(lon),
-                "area_km2": float(area),
-                "elev_min": float(emin),
-                "elev_50": float(e50),
-                "elev_max": float(emax),
-                "dpsbar": _safe_num(d.get("dpsbar"), 50.0),
-                "urbext": _safe_num(d.get("urbext-2000"), 0.02),
-                "bfi_nrfa": _safe_num(d.get("bfi"), -1.0),
-            }
-        )
+    rows = [parsed for d in (r.json().get("data") or []) if (parsed := _parse_uk_station_row(d)) is not None]
     cat_df = pd.DataFrame(rows)
     print(f"[UK] {len(cat_df)} NRFA stations cover 2012 to 2025-09-30 cleanly.", flush=True)
     candidates = _stratified_pick(cat_df, target=40, sort_cols=["lat", "elev_50", "area_km2"])
@@ -461,63 +548,58 @@ def _load_uk(target: int = TARGET_PER_COUNTRY) -> tuple[dict[str, pd.DataFrame],
     base_idx = pd.date_range(UK_BASELINE[0], UK_BASELINE[1], freq="D")
     test_idx = pd.date_range(UK_TEST[0], "2025-09-30", freq="D")
 
-    valid_cands: list[tuple[dict[str, Any], pd.Series]] = []
+    valid_cands: list[tuple[dict[str, Any], pd.Series, pd.Series | None]] = []
     for c in candidates:
         if len(valid_cands) >= target + 5:
             break
         sid = c["station_id"]
-        rf = requests.get(
-            NRFA_TS_URL,
-            params={"format": "nrfa-csv", "data-type": "gdf", "station": sid},
-            timeout=25,
-        )
-        if rf.status_code != 200:
+        fser = _fetch_nrfa_series(sid, "gdf", full_idx)
+        if fser is None:
             continue
-        data_lines = [ln for ln in rf.text.splitlines() if ln and ln[0].isdigit()]
-        if not data_lines:
-            continue
-        rows_pair = [ln.split(",")[:2] for ln in data_lines if "," in ln]
-        parsed = pd.DataFrame(rows_pair, columns=["date", "flow"])
-        parsed["date"] = pd.to_datetime(parsed["date"], errors="coerce")
-        parsed = parsed.dropna(subset=["date"]).set_index("date").sort_index()
-        fser = pd.to_numeric(parsed["flow"], errors="coerce").reindex(full_idx)
         if float(fser.reindex(base_idx).notna().mean()) < MIN_BASE_COVERAGE:
             continue
         if float(fser.reindex(test_idx).notna().mean()) < MIN_TEST_COVERAGE:
             continue
-        valid_cands.append((c, fser))
+        cdr_ser = _fetch_nrfa_series(sid, "cdr", full_idx)
+        valid_cands.append((c, fser, cdr_ser))
 
     valid_cands = valid_cands[:target]
-    print(f"[UK] Fetching NASA POWER daily weather for {len(valid_cands)} stations...", flush=True)
+    print(f"[UK] Fetching NASA POWER daily temperature (and rain fallback) for {len(valid_cands)} stations...", flush=True)
     weather_by_sid: dict[str, pd.DataFrame] = {}
-    for idx_c, (c, _) in enumerate(valid_cands, 1):
+    for idx_c, (c, _, _) in enumerate(valid_cands, 1):
         weather_by_sid[c["station_id"]] = _fetch_nasa_power_point(
             c["lat"], c["lon"], "20110601", "20250930"
         )
         if idx_c % 5 == 0 or idx_c == len(valid_cands):
             print(f"  [UK weather {idx_c:2d}/{len(valid_cands)}]", flush=True)
         if idx_c < len(valid_cands):
-            time.sleep(0.3)
+            time.sleep(0.25)
 
     frames = {}
     metas = {}
     kept_list: list[dict[str, Any]] = []
-    for c, fser in valid_cands:
+    for c, fser, cdr_ser in valid_cands:
         sid = c["station_id"]
         wdf = weather_by_sid.get(sid)
         if wdf is None:
             continue
+        p_fallback = wdf["precip_obs"].reindex(full_idx).to_numpy(dtype=np.float64)
+        if cdr_ser is not None:
+            p_cdr = cdr_ser.to_numpy(dtype=np.float64)
+            precip = np.where(np.isfinite(p_cdr), np.maximum(p_cdr, 0.0), p_fallback)
+        else:
+            precip = p_fallback
         df = pd.DataFrame(index=full_idx)
         df.index.name = "date"
         df["flow_m3s"] = fser.to_numpy(dtype=np.float64)
-        df["precip_obs"] = wdf["precip_obs"].reindex(full_idx).to_numpy(dtype=np.float64)
+        df["precip_obs"] = precip
         df["temp_obs"] = wdf["temp_obs"].reindex(full_idx).to_numpy(dtype=np.float64)
 
         hstats = _compute_baseline_hydro_stats(df, UK_BASELINE[0], UK_BASELINE[1], c["lat"])
         if hstats is None or len(hstats["monthly_q"]) < 12:
             continue
 
-        e_min, e_50, e_max = c["elev_min"], c["elev_50"], c["elev_max"]
+        e_min, e_10, e_50, e_90, e_max = c["elev_min"], c["elev_10"], c["elev_50"], c["elev_90"], c["elev_max"]
         elev_range = max(e_max - e_min, 10.0)
         slope_deg = math.degrees(math.atan(max(c["dpsbar"], 0.0) / 1000.0))
         meta: dict[str, Any] = {
@@ -530,24 +612,22 @@ def _load_uk(target: int = TARGET_PER_COUNTRY) -> tuple[dict[str, pd.DataFrame],
             "elev_median_m": round(e_50, 1),
             "elev_range_m": round(elev_range, 1),
             "slope_mean": round(float(np.clip(slope_deg, 0.5, 45.0)), 2),
-            "forest_frac": 0.12,
-            "urban_frac": round(float(np.clip(c["urbext"], 0.0, 1.0)), 4),
-            "karst_frac": 0.0,
+            "forest_frac": round(c["forest_frac"], 4),
+            "urban_frac": round(c["urban_frac"], 4),
+            "karst_frac": round(c["karst_frac"], 4),
             "dam_influence": 0.0,
-            "hypso": [
-                round(e_min, 1),
-                round(0.5 * (e_min + e_50), 1),
-                round(e_50, 1),
-                round(0.5 * (e_50 + e_max), 1),
-                round(e_max, 1),
-            ],
+            "hypso": [round(e_min, 1), round(e_10, 1), round(e_50, 1), round(e_90, 1), round(e_max, 1)],
             **hstats,
         }
         df.to_csv(uk_cache / f"{sid}.csv")
         frames[sid] = df
         metas[sid] = meta
         kept_list.append(meta)
-        print(f"  [UK {len(frames):2d}/{target}] {sid:6s} {meta['name'][:36]:36s} area={c['area_km2']:7.0f} km² bfi={meta['bfi']:.2f}", flush=True)
+        print(
+            f"  [UK {len(frames):2d}/{target}] {sid:6s} {meta['name'][:32]:32s} "
+            f"area={c['area_km2']:6.0f} km² perm={meta['karst_frac']:.2f} for={meta['forest_frac']:.2f}",
+            flush=True,
+        )
 
     meta_cache.write_text(json.dumps(kept_list, indent=2), encoding="utf-8")
     return frames, metas
@@ -733,6 +813,10 @@ def main() -> None:
         device,
     )
 
+    de_res["official_camels_de_baselines"] = _fetch_official_camels_de_baselines(
+        sorted(de_frames.keys()), de_metas
+    )
+
     uk_frames, uk_metas = _load_uk(TARGET_PER_COUNTRY)
     uk_issues = _non_overlapping_issues(UK_TEST[0], UK_TEST[1], protocol.HORIZON)
     uk_res = _evaluate_country(
@@ -743,7 +827,7 @@ def main() -> None:
         uk_issues,
         f"{UK_BASELINE[0]} to {UK_BASELINE[1]}",
         f"{UK_TEST[0]} to {UK_TEST[1]}",
-        "UK NRFA daily gauged flow + NASA POWER daily weather",
+        "UK NRFA daily gauged flow (gdf) + catchment rainfall (cdr) + NASA POWER temperature",
         device,
     )
 

@@ -7,7 +7,7 @@
 <p align="center">
   <strong>Seamless 1 to 90 day river flow and drought forecasting across 654 French gauging stations, built on CAMELS FR, Hub'Eau, OpenMeteo NWP, ECMWF SEAS5, and VigiEau.</strong>
   <br>
-  <a href="https://chateau-pesnjbgxqrsnjhtddzdah4.streamlit.app/"><strong>Open the live app</strong></a> · <a href="#verified-benchmarks-and-measurement-files">Benchmarks and data files</a> · <a href="#complete-experiment-and-ablation-catalog">Experiments</a> · <a href="#data-sources-and-public-apis">Sources</a> · <a href="#adapting-chateau-to-other-countries">Reuse globally</a>
+  <a href="https://chateau-pesnjbgxqrsnjhtddzdah4.streamlit.app/"><strong>Open the live app</strong></a> · <a href="docs/TIMESTRAL_TECHNICAL_NOTE.md"><strong>Timestral-28M technical note</strong></a> · <a href="#verified-benchmarks-and-measurement-files">Benchmarks and data files</a> · <a href="#complete-experiment-and-ablation-catalog">Experiments</a> · <a href="#data-sources-and-public-apis">Sources</a> · <a href="#adapting-chateau-to-other-countries">Reuse globally</a>
 </p>
 
 <p align="center">
@@ -36,6 +36,15 @@ Chat'eau asks a concrete scientific and engineering question:
 > Can a single deterministic regional neural model (`Regional LSTM 200` v2, zero per station calibration) alongside foundation model adapters (`Timestral-28M`) and ensembles produce accurate, well calibrated, mass balanced forecasts seamlessly from Day 1 to Day 90 across all 654 `CAMELS-FR` stations, including completely unseen basins?
 
 Every measurement, ablation, negative result, daily verification ledger, and model checkpoint (`benchmark/multi_basin/artifacts/` stays under `5 MB`) is committed directly in this repository so any hydrologist or engineer can audit, challenge, or reproduce every claim.
+
+### Key findings from adapting Mistral's `Timestral-28M`
+
+* **Zero shot calibration:** `timestral_28m_zs` reaches `0.749` archived NWP KGE and `80.3%` empirical coverage (target `80%`), beating open loop `gr6j_cemaneige` (`0.510`) on `21/30` catchments with zero French training days.
+* **Sequence adapter scaling:** `TimestralSeqAdapter` (`5,905` training windows) lifts `Timestral-28M` to `0.823` NWP KGE and `0.892` observed weather KGE (`0.851` NSE), beating the 30 basin `regional_lstm` on oracle weather and winning #1 in `karst_groundwater` (`0.938` NWP KGE).
+* **Best drought low flow skill across every model:** Rank 8 LoRA v2 (`645,120` trainable params, `2.27%` of backbone, `512`d context, 3 hydro covariates) achieves **`0.671` Low KGE** under archived NWP (`0.673` observed, `0.0518` Low MAE, and `0.867` in `oceanic_pluvial`), ahead of every LSTM, hybrid, and ensemble variant.
+* **Orthogonal ensemble signal:** In 4 family convex quantile ensembles, validation optimization assigns **`52.8%` combined weight** to `Timestral-28M` variants globally (`74.1%` in `karst_groundwater`), pushing NWP NSE to `0.848`, log NSE to `0.918`, MAE to `0.336`, and CRPS to `0.242`.
+
+Read the full writeup, regime breakdowns, and honest failure modes in [Adapting Mistral's `Timestral-28M` to 654 French Rivers](docs/TIMESTRAL_TECHNICAL_NOTE.md).
 
 ## How it works
 
@@ -304,6 +313,7 @@ benchmark/multi_basin/      Reproducible 30 basin benchmark, 40 basin PUB valida
 benchmark/multi_basin/results/   Committed JSON/CSV/GZ measurements, live forecasts, VigiEau GeoJSON, and verification ledger
 benchmark/multi_basin/artifacts/ Compact model weights and climate grids (< 5 MB total)
 streamlit_app/              Public Streamlit demo (demo_app.py), PREMHYCE style PyDeck map, Altair hydrographs, and diagnostics views
+docs/                       Technical notes (TIMESTRAL_TECHNICAL_NOTE.md), hosting guide, and screenshots
 .github/workflows/          CI test suite (tests.yml) and scheduled 06:15 UTC daily forecast refresh (daily-live-forecasts.yml)
 tests/                      Unit, boundary, data hygiene, UI regression, and hydrological diagnostic tests
 ```
